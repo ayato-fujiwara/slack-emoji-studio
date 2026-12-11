@@ -5,12 +5,17 @@ import {
   EyeOff,
   FlipHorizontal,
   FlipVertical,
+  Paintbrush,
   Pipette,
   RotateCcw,
+  Scissors,
+  Trash2,
 } from 'lucide-react';
 import { useState } from 'react';
+import type { AiCutoutStatus } from '../hooks/useEmojiStudio';
 import { getAnimationMeta, SPEED_PRESETS } from '../lib/animations/registry';
 import type {
+  CutoutMaskData,
   EditorSettings,
   GifExportResult,
   LoadedMedia,
@@ -21,7 +26,13 @@ interface InspectorDockProps {
   settings: EditorSettings;
   gifResult: GifExportResult | null;
   eyedropperActive: boolean;
+  maskEditMode: boolean;
+  cutoutMask: CutoutMaskData | null;
+  aiCutoutStatus: AiCutoutStatus;
   onToggleEyedropper: (active: boolean) => void;
+  onRunAutoCutout: () => void;
+  onToggleMaskEdit: () => void;
+  onClearCutoutMask: () => void;
   onUpdateSettings: (patch: Partial<EditorSettings>) => void;
   onTogglePsdLayer: (layerId: string) => void;
   onHideLikelyPsdBackground: () => void;
@@ -85,7 +96,13 @@ export function InspectorDock({
   settings,
   gifResult,
   eyedropperActive,
+  maskEditMode,
+  cutoutMask,
+  aiCutoutStatus,
   onToggleEyedropper,
+  onRunAutoCutout,
+  onToggleMaskEdit,
+  onClearCutoutMask,
   onUpdateSettings,
   onTogglePsdLayer,
   onHideLikelyPsdBackground,
@@ -460,14 +477,150 @@ export function InspectorDock({
         </div>
       </section>
 
-      {/* Section 3: MATTE & STROKE */}
+      {/* Section 3: AI SUBJECT CUTOUT & MATTE / STROKE */}
       <section className="space-y-2.5 border-b border-[#26292E] p-3">
-        <span className="text-[10px] font-bold tracking-[0.08em] text-[#9CA3AF] uppercase">
-          背景透過・フチドリ
-        </span>
+        <div className="flex items-center justify-between">
+          <span className="text-[10px] font-bold tracking-[0.08em] text-[#9CA3AF] uppercase">
+            背景切り抜き・フチドリ
+          </span>
+          {cutoutMask && (
+            <button
+              type="button"
+              onClick={onClearCutoutMask}
+              className="inline-flex items-center gap-1 text-[10px] font-medium text-[#F87171] hover:text-[#FCA5A5]"
+            >
+              <Trash2 className="h-3 w-3" />
+              解除
+            </button>
+          )}
+        </div>
 
+        {/* AI Auto Subject Cutout */}
+        <div className="space-y-2 border border-[#26292E] bg-[#0D0E10] p-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] font-semibold text-[#D1D5DB]">
+              AI被写体切り抜き（写真向け）
+            </span>
+            <div className="flex rounded-[2px] border border-[#26292E] bg-[#141619] p-0.5">
+              <button
+                type="button"
+                onClick={() => onUpdateSettings({ cutoutModel: 'isnet_quint8' })}
+                className={`h-4 rounded-[2px] px-1.5 text-[9px] font-medium ${
+                  settings.cutoutModel === 'isnet_quint8'
+                    ? 'bg-[#23272F] text-white'
+                    : 'text-[#9CA3AF]'
+                }`}
+              >
+                高速
+              </button>
+              <button
+                type="button"
+                onClick={() => onUpdateSettings({ cutoutModel: 'isnet_fp16' })}
+                className={`h-4 rounded-[2px] px-1.5 text-[9px] font-medium ${
+                  settings.cutoutModel === 'isnet_fp16'
+                    ? 'bg-[#23272F] text-white'
+                    : 'text-[#9CA3AF]'
+                }`}
+              >
+                高精度
+              </button>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={onRunAutoCutout}
+            disabled={aiCutoutStatus.running}
+            className="inline-flex h-7 w-full items-center justify-center gap-1.5 rounded-[2px] bg-[#2563EB] px-3 text-[11px] font-semibold text-white transition hover:bg-[#3B82F6] disabled:opacity-50"
+          >
+            <Scissors className="h-3.5 w-3.5" />
+            {aiCutoutStatus.running
+              ? aiCutoutStatus.label
+              : cutoutMask?.aiAlpha
+                ? 'AI切り抜きを再実行'
+                : 'AIで背景を自動切り抜き'}
+          </button>
+
+          {aiCutoutStatus.running && (
+            <div className="h-1 w-full bg-[#1E2128]">
+              <div
+                className="h-full bg-[#3B82F6] transition-all duration-150"
+                style={{ width: `${Math.max(6, aiCutoutStatus.pct)}%` }}
+              />
+            </div>
+          )}
+
+          {aiCutoutStatus.error && (
+            <div className="border border-[#7F1D1D] bg-[#2A1215] px-2 py-1.5 text-[10px] text-[#FCA5A5]">
+              {aiCutoutStatus.error}
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={onToggleMaskEdit}
+            className={`inline-flex h-7 w-full items-center justify-center gap-1.5 rounded-[2px] border text-[11px] font-medium transition ${
+              maskEditMode
+                ? 'border-[#3B82F6] bg-[#1B2B47] text-white'
+                : 'border-[#2D313A] bg-[#1C1F24] text-[#E5E7EB] hover:bg-[#23272E]'
+            }`}
+          >
+            <Paintbrush className="h-3.5 w-3.5" />
+            {maskEditMode ? 'ブラシ微調整を終了' : 'ブラシで微調整（残す / 消す）'}
+          </button>
+
+          {cutoutMask && (
+            <div className="space-y-2 border-t border-[#22252B] pt-2">
+              <label className="flex cursor-pointer items-center gap-2 text-[#D1D5DB]">
+                <input
+                  type="checkbox"
+                  checked={settings.cutoutEnabled}
+                  onChange={(e) =>
+                    onUpdateSettings({ cutoutEnabled: e.target.checked })
+                  }
+                  className="accent-[#2563EB]"
+                />
+                <span>切り抜きマスクを適用</span>
+              </label>
+
+              {cutoutMask.aiAlpha && (
+                <PropSlider
+                  label="切り抜き強度"
+                  min={5}
+                  max={95}
+                  step={1}
+                  value={settings.cutoutThreshold}
+                  unit="%"
+                  onChange={(val) => onUpdateSettings({ cutoutThreshold: val })}
+                />
+              )}
+
+              <PropSlider
+                label="境界シフト"
+                min={-10}
+                max={10}
+                step={1}
+                value={settings.cutoutExpandPx}
+                unit="px"
+                onChange={(val) => onUpdateSettings({ cutoutExpandPx: val })}
+              />
+
+              <PropSlider
+                label="境界ぼかし"
+                min={0}
+                max={6}
+                step={1}
+                value={settings.cutoutFeatherPx}
+                unit="px"
+                onChange={(val) => onUpdateSettings({ cutoutFeatherPx: val })}
+              />
+            </div>
+          )}
+        </div>
+
+        {/* Flat Color Background Removal */}
         <div className="grid grid-cols-[84px_1fr] items-center gap-2">
-          <span className="text-[#9CA3AF]">背景透過</span>
+          <span className="text-[#9CA3AF]">単色透過</span>
           <div className="grid grid-cols-3 rounded-[2px] border border-[#26292E] bg-[#0D0E10] p-0.5">
             {(
               [

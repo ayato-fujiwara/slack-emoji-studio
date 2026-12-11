@@ -7,6 +7,7 @@ import {
   Pause,
   Pipette,
   Play,
+  Scissors,
 } from 'lucide-react';
 import {
   useEffect,
@@ -23,20 +24,31 @@ import { renderEmojiFrame } from '../lib/animations/renderer';
 import { computeFrameSchedule } from '../lib/export/gifEncoder';
 import { rgbToHex } from '../lib/processing/backgroundRemove';
 import { prepareMediaSource, type PreparedSource } from '../lib/processing/preprocess';
+import type { AiCutoutStatus } from '../hooks/useEmojiStudio';
 import type {
+  CutoutMaskData,
   EditorSettings,
   GifExportResult,
   LoadedMedia,
   PngExportResult,
   PreviewTheme,
 } from '../types/emoji';
+import { MaskEditorCanvas } from './MaskEditorCanvas';
 
 interface CanvasViewportProps {
   media: LoadedMedia | null;
+  rawBaseCanvas: HTMLCanvasElement | null;
   prepared: PreparedSource | null;
   settings: EditorSettings;
   previewTheme: PreviewTheme;
   eyedropperActive: boolean;
+  maskEditMode: boolean;
+  hasOpaqueBg: boolean;
+  cutoutMask: CutoutMaskData | null;
+  maskRevision: number;
+  aiCutoutStatus: AiCutoutStatus;
+  canUndoMask: boolean;
+  canRedoMask: boolean;
   loadingFile: boolean;
   loadError: string | null;
   gifResult: GifExportResult | null;
@@ -44,6 +56,14 @@ interface CanvasViewportProps {
   onChangeTheme: (theme: PreviewTheme) => void;
   onToggleEyedropper: (active: boolean) => void;
   onPickBgColor: (hex: string) => void;
+  onRunAutoCutout: () => void;
+  onOpenMaskBrush: () => void;
+  onExitMaskEdit: () => void;
+  onPushMaskUndoSnapshot: () => void;
+  onMaskMutated: () => void;
+  onUndoMask: () => void;
+  onRedoMask: () => void;
+  onResetManualBrush: () => void;
   onUpdateSettings: (patch: Partial<EditorSettings>) => void;
   onFileSelected: (file: File) => void;
   onPickNewFile: () => void;
@@ -52,10 +72,18 @@ interface CanvasViewportProps {
 
 export function CanvasViewport({
   media,
+  rawBaseCanvas,
   prepared,
   settings,
   previewTheme,
   eyedropperActive,
+  maskEditMode,
+  hasOpaqueBg,
+  cutoutMask,
+  maskRevision,
+  aiCutoutStatus,
+  canUndoMask,
+  canRedoMask,
   loadingFile,
   loadError,
   gifResult,
@@ -63,6 +91,14 @@ export function CanvasViewport({
   onChangeTheme,
   onToggleEyedropper,
   onPickBgColor,
+  onRunAutoCutout,
+  onOpenMaskBrush,
+  onExitMaskEdit,
+  onPushMaskUndoSnapshot,
+  onMaskMutated,
+  onUndoMask,
+  onRedoMask,
+  onResetManualBrush,
   onUpdateSettings,
   onFileSelected,
   onPickNewFile,
@@ -179,6 +215,26 @@ export function CanvasViewport({
     previewTheme,
     eyedropperActive,
   ]);
+
+  // Interactive full-frame mask brush editor mode
+  if (media && maskEditMode && rawBaseCanvas && cutoutMask) {
+    return (
+      <MaskEditorCanvas
+        rawBaseCanvas={rawBaseCanvas}
+        cutoutMask={cutoutMask}
+        maskRevision={maskRevision}
+        settings={settings}
+        canUndo={canUndoMask}
+        canRedo={canRedoMask}
+        onPushUndoSnapshot={onPushMaskUndoSnapshot}
+        onMaskMutated={onMaskMutated}
+        onUndo={onUndoMask}
+        onRedo={onRedoMask}
+        onResetManualBrush={onResetManualBrush}
+        onExit={onExitMaskEdit}
+      />
+    );
+  }
 
   // Empty Workspace Drop Frame
   if (!media || !prepared) {
@@ -379,6 +435,14 @@ export function CanvasViewport({
             <Pipette className="h-3 w-3" />
             背景スポイト
           </button>
+          <button
+            type="button"
+            onClick={onOpenMaskBrush}
+            className="inline-flex h-6 items-center gap-1 rounded-[2px] px-2 font-medium text-[#9CA3AF] transition hover:bg-[#1E2128] hover:text-white"
+          >
+            <Scissors className="h-3 w-3" />
+            切り抜きブラシ
+          </button>
         </div>
 
         <div className="flex items-center gap-2">
@@ -455,6 +519,45 @@ export function CanvasViewport({
         className="relative flex flex-1 flex-col items-center justify-center overflow-hidden bg-[#0D0E10] p-4"
         onWheel={handleWheel}
       >
+        {aiCutoutStatus.running && (
+          <div className="mb-3 flex w-full max-w-sm flex-col gap-1.5 border border-[#3B82F6] bg-[#131E33] px-3 py-2 text-[11px] text-[#BFDBFE]">
+            <div className="flex items-center justify-between font-mono text-[10px]">
+              <span>{aiCutoutStatus.label}</span>
+              <span className="tabular-nums">{aiCutoutStatus.pct}%</span>
+            </div>
+            <div className="h-1 w-full bg-[#1E293B]">
+              <div
+                className="h-full bg-[#3B82F6] transition-all duration-150"
+                style={{ width: `${Math.max(5, aiCutoutStatus.pct)}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {!aiCutoutStatus.running &&
+          hasOpaqueBg &&
+          !settings.cutoutEnabled &&
+          settings.bgRemoveMode === 'none' && (
+            <div className="mb-3 flex flex-wrap items-center justify-center gap-2 border border-[#2D313A] bg-[#141619] px-3 py-1.5 text-[11px] text-[#D1D5DB]">
+              <span>写真・不透明背景を検出</span>
+              <button
+                type="button"
+                onClick={onRunAutoCutout}
+                className="inline-flex h-6 items-center gap-1 rounded-[2px] bg-[#2563EB] px-2.5 text-[11px] font-semibold text-white hover:bg-[#3B82F6]"
+              >
+                <Scissors className="h-3 w-3" />
+                AIで背景を自動切り抜き
+              </button>
+              <button
+                type="button"
+                onClick={onOpenMaskBrush}
+                className="inline-flex h-6 items-center rounded-[2px] border border-[#2D313A] bg-[#1C1F24] px-2 text-[10px] font-medium text-[#D1D5DB] hover:bg-[#23272E]"
+              >
+                手動ブラシ
+              </button>
+            </div>
+          )}
+
         {eyedropperActive && (
           <div className="mb-3 border border-[#3B82F6] bg-[#131E33] px-3 py-1 text-[11px] font-medium text-[#BFDBFE]">
             透過したい背景部分をキャンバス上でクリックしてください（元画像表示中）

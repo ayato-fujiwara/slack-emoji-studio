@@ -8,13 +8,24 @@ import { exportAnimatedGif } from '../lib/export/gifEncoder';
 import { exportStaticPng } from '../lib/export/pngExporter';
 import { createZipBlob, triggerDownload } from '../lib/export/zipExporter';
 import { loadMediaFile, loadSampleSharkAi } from '../lib/loaders';
+import { runAiSubjectCutout } from '../lib/processing/aiCutout';
 import {
   detectDominantCornerColor,
   rgbToHex,
 } from '../lib/processing/backgroundRemove';
-import { prepareMediaSource, type PreparedSource } from '../lib/processing/preprocess';
+import {
+  createCutoutMask,
+  hasOpaqueBackgroundRgba,
+  snapshotManualLayers,
+} from '../lib/processing/cutoutMask';
+import {
+  getRawBaseCanvas,
+  prepareMediaSource,
+  type PreparedSource,
+} from '../lib/processing/preprocess';
 import type {
   AnimationId,
+  CutoutMaskData,
   EditorSettings,
   GifExportResult,
   LoadedMedia,
@@ -22,6 +33,20 @@ import type {
   PreviewTheme,
   StudioTab,
 } from '../types/emoji';
+
+export interface AiCutoutStatus {
+  running: boolean;
+  label: string;
+  pct: number;
+  error: string | null;
+}
+
+interface ManualSnapshot {
+  manualKeep: Uint8Array;
+  manualErase: Uint8Array;
+}
+
+const MAX_UNDO_STEPS = 20;
 
 export function useEmojiStudio() {
   const [media, setMedia] = useState<LoadedMedia | null>(null);
@@ -31,8 +56,23 @@ export function useEmojiStudio() {
   const [activeTab, setActiveTab] = useState<StudioTab>('editor');
   const [previewTheme, setPreviewTheme] = useState<PreviewTheme>('dark');
   const [eyedropperActive, setEyedropperActive] = useState(false);
+  const [maskEditMode, setMaskEditMode] = useState(false);
+  const [hasOpaqueBg, setHasOpaqueBg] = useState(false);
   const [loadingFile, setLoadingFile] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [cutoutMask, setCutoutMask] = useState<CutoutMaskData | null>(null);
+  const [maskRevision, setMaskRevision] = useState(0);
+  const [aiCutoutStatus, setAiCutoutStatus] = useState<AiCutoutStatus>({
+    running: false,
+    label: '',
+    pct: 0,
+    error: null,
+  });
+
+  const undoStackRef = useRef<ManualSnapshot[]>([]);
+  const redoStackRef = useRef<ManualSnapshot[]>([]);
+  const [historyCounts, setHistoryCounts] = useState({ undo: 0, redo: 0 });
 
   const [gifResult, setGifResult] = useState<GifExportResult | null>(null);
   const [pngResult, setPngResult] = useState<PngExportResult | null>(null);
@@ -42,32 +82,61 @@ export function useEmojiStudio() {
   const prevGifUrlRef = useRef<string | null>(null);
   const prevPngUrlRef = useRef<string | null>(null);
 
-  const applyNewMedia = useCallback((loaded: LoadedMedia) => {
-    const nextSettings = createDefaultSettings(loaded.baseName);
+  const syncHistoryCounts = useCallback(() => {
+    setHistoryCounts({
+      undo: undoStackRef.current.length,
+      redo: redoStackRef.current.length,
+    });
+  }, []);
 
-    // Suggest background removal if JPG or opaque corner background detected
-    const ctx = loaded.canvas.getContext('2d', { willReadFrequently: true });
-    if (ctx) {
-      const data = ctx.getImageData(0, 0, loaded.width, loaded.height).data;
-      const cornerColor = detectDominantCornerColor(data, loaded.width, loaded.height);
-      if (cornerColor) {
-        nextSettings.bgColorHex = rgbToHex(cornerColor.r, cornerColor.g, cornerColor.b);
-        if (loaded.format === 'jpg') {
-          nextSettings.bgRemoveMode = 'flood-corners';
+  const resetMaskState = useCallback(() => {
+    setCutoutMask(null);
+    setMaskRevision((r) => r + 1);
+    setMaskEditMode(false);
+    setAiCutoutStatus({ running: false, label: '', pct: 0, error: null });
+    undoStackRef.current = [];
+    redoStackRef.current = [];
+    setHistoryCounts({ undo: 0, redo: 0 });
+  }, []);
+
+  const applyNewMedia = useCallback(
+    (loaded: LoadedMedia) => {
+      const nextSettings = createDefaultSettings(loaded.baseName);
+      let opaqueDetected = false;
+
+      const ctx = loaded.canvas.getContext('2d', { willReadFrequently: true });
+      if (ctx) {
+        const data = ctx.getImageData(0, 0, loaded.width, loaded.height).data;
+        opaqueDetected = hasOpaqueBackgroundRgba(data, loaded.width, loaded.height);
+        const cornerColor = detectDominantCornerColor(
+          data,
+          loaded.width,
+          loaded.height,
+        );
+        if (cornerColor) {
+          nextSettings.bgColorHex = rgbToHex(
+            cornerColor.r,
+            cornerColor.g,
+            cornerColor.b,
+          );
         }
       }
-    }
 
-    if (loaded.format === 'gif' && loaded.frames && loaded.frames.length > 1) {
-      nextSettings.animation = 'original';
-      nextSettings.emojiName = suggestEmojiName(loaded.baseName, 'original', 'ccw');
-    }
+      if (loaded.format === 'gif' && loaded.frames && loaded.frames.length > 1) {
+        nextSettings.animation = 'original';
+        nextSettings.emojiName = suggestEmojiName(loaded.baseName, 'original', 'ccw');
+      }
 
-    setMedia(loaded);
-    setSettings(nextSettings);
-    setLoadError(null);
-    setActiveTab('editor');
-  }, []);
+      resetMaskState();
+      setHasOpaqueBg(opaqueDetected);
+      setMedia(loaded);
+      setSettings(nextSettings);
+      setLoadError(null);
+      setEyedropperActive(false);
+      setActiveTab('editor');
+    },
+    [resetMaskState],
+  );
 
   const handleLoadFile = useCallback(
     async (file: File) => {
@@ -115,7 +184,6 @@ export function useEmojiStudio() {
     (patch: Partial<EditorSettings>) => {
       setSettings((prev) => {
         const next = { ...prev, ...patch };
-        // Keep emojiName synced if user hasn't manually diverged from auto suggestion
         const prevAuto = suggestEmojiName(
           media?.baseName ?? 'custom_emoji',
           prev.animation,
@@ -192,6 +260,7 @@ export function useEmojiStudio() {
       setLoadingFile(true);
       try {
         const canvas = await media.renderPage(pageIndex);
+        resetMaskState();
         setMedia((prev) =>
           prev
             ? {
@@ -211,13 +280,145 @@ export function useEmojiStudio() {
         setLoadingFile(false);
       }
     },
-    [media],
+    [media, resetMaskState],
   );
+
+  const rawBaseCanvas = useMemo(() => {
+    if (!media) return null;
+    return getRawBaseCanvas(media, settings);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [media, settings.selectedGifFrameIndex]);
+
+  const runAutoCutout = useCallback(async () => {
+    if (!rawBaseCanvas || aiCutoutStatus.running) return;
+    setAiCutoutStatus({
+      running: true,
+      label: 'AIモデルを準備中…',
+      pct: 5,
+      error: null,
+    });
+    setEyedropperActive(false);
+
+    try {
+      const aiAlpha = await runAiSubjectCutout(rawBaseCanvas, {
+        model: settings.cutoutModel,
+        onProgress: ({ label, pct }) => {
+          setAiCutoutStatus({ running: true, label, pct, error: null });
+        },
+      });
+
+      const nextMask = createCutoutMask(
+        rawBaseCanvas.width,
+        rawBaseCanvas.height,
+        aiAlpha,
+      );
+      undoStackRef.current = [];
+      redoStackRef.current = [];
+      syncHistoryCounts();
+
+      setCutoutMask(nextMask);
+      setMaskRevision((r) => r + 1);
+      setSettings((prev) => ({
+        ...prev,
+        cutoutEnabled: true,
+        bgRemoveMode: 'none',
+      }));
+      setAiCutoutStatus({ running: false, label: '', pct: 100, error: null });
+    } catch (err) {
+      setAiCutoutStatus({
+        running: false,
+        label: '',
+        pct: 0,
+        error:
+          err instanceof Error
+            ? `AI切り抜きに失敗しました: ${err.message}`
+            : 'AI切り抜きに失敗しました。通信環境をご確認のうえ再試行してください。',
+      });
+    }
+  }, [rawBaseCanvas, aiCutoutStatus.running, settings.cutoutModel, syncHistoryCounts]);
+
+  const openMaskBrushEditor = useCallback(() => {
+    if (!rawBaseCanvas) return;
+    if (!cutoutMask) {
+      const manualMask = createCutoutMask(
+        rawBaseCanvas.width,
+        rawBaseCanvas.height,
+        null,
+      );
+      undoStackRef.current = [];
+      redoStackRef.current = [];
+      syncHistoryCounts();
+      setCutoutMask(manualMask);
+      setMaskRevision((r) => r + 1);
+    }
+    setSettings((prev) => ({
+      ...prev,
+      cutoutEnabled: true,
+    }));
+    setEyedropperActive(false);
+    setActiveTab('editor');
+    setMaskEditMode(true);
+  }, [rawBaseCanvas, cutoutMask, syncHistoryCounts]);
+
+  const pushMaskUndoSnapshot = useCallback(() => {
+    if (!cutoutMask) return;
+    undoStackRef.current.push(snapshotManualLayers(cutoutMask));
+    if (undoStackRef.current.length > MAX_UNDO_STEPS) {
+      undoStackRef.current.shift();
+    }
+    redoStackRef.current = [];
+    syncHistoryCounts();
+  }, [cutoutMask, syncHistoryCounts]);
+
+  const notifyMaskMutated = useCallback(() => {
+    setMaskRevision((r) => r + 1);
+  }, []);
+
+  const undoMask = useCallback(() => {
+    if (!cutoutMask || undoStackRef.current.length === 0) return;
+    const prev = undoStackRef.current.pop()!;
+    redoStackRef.current.push(snapshotManualLayers(cutoutMask));
+    cutoutMask.manualKeep.set(prev.manualKeep);
+    cutoutMask.manualErase.set(prev.manualErase);
+    syncHistoryCounts();
+    setMaskRevision((r) => r + 1);
+  }, [cutoutMask, syncHistoryCounts]);
+
+  const redoMask = useCallback(() => {
+    if (!cutoutMask || redoStackRef.current.length === 0) return;
+    const next = redoStackRef.current.pop()!;
+    undoStackRef.current.push(snapshotManualLayers(cutoutMask));
+    cutoutMask.manualKeep.set(next.manualKeep);
+    cutoutMask.manualErase.set(next.manualErase);
+    syncHistoryCounts();
+    setMaskRevision((r) => r + 1);
+  }, [cutoutMask, syncHistoryCounts]);
+
+  const resetManualBrush = useCallback(() => {
+    if (!cutoutMask) return;
+    pushMaskUndoSnapshot();
+    cutoutMask.manualKeep.fill(0);
+    cutoutMask.manualErase.fill(0);
+    setMaskRevision((r) => r + 1);
+  }, [cutoutMask, pushMaskUndoSnapshot]);
+
+  const clearCutoutMask = useCallback(() => {
+    resetMaskState();
+    setSettings((prev) => ({
+      ...prev,
+      cutoutEnabled: false,
+      cutoutThreshold: 50,
+      cutoutExpandPx: 0,
+      cutoutFeatherPx: 1,
+    }));
+  }, [resetMaskState]);
 
   const prepared: PreparedSource | null = useMemo(() => {
     if (!media) return null;
-    return prepareMediaSource(media, settings);
-  }, [media, settings]);
+    // Depend on maskRevision so in-place manual brush strokes trigger recalculation
+    void maskRevision;
+    return prepareMediaSource(media, settings, cutoutMask);
+  }, [media, settings, cutoutMask, maskRevision]);
 
   // Debounced live encoding so UI sliders stay snappy while showing real <128KB size
   useEffect(() => {
@@ -325,6 +526,7 @@ export function useEmojiStudio() {
 
   return {
     media,
+    rawBaseCanvas,
     prepared,
     settings,
     activeTab,
@@ -334,6 +536,22 @@ export function useEmojiStudio() {
     eyedropperActive,
     setEyedropperActive,
     pickBgColorFromHex,
+    maskEditMode,
+    setMaskEditMode,
+    hasOpaqueBg,
+    cutoutMask,
+    maskRevision,
+    aiCutoutStatus,
+    runAutoCutout,
+    openMaskBrushEditor,
+    pushMaskUndoSnapshot,
+    notifyMaskMutated,
+    undoMask,
+    redoMask,
+    resetManualBrush,
+    clearCutoutMask,
+    canUndoMask: historyCounts.undo > 0,
+    canRedoMask: historyCounts.redo > 0,
     loadingFile,
     loadError,
     setLoadError,

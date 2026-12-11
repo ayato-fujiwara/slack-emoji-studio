@@ -10,6 +10,7 @@ export function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const {
     media,
+    rawBaseCanvas,
     prepared,
     settings,
     activeTab,
@@ -19,6 +20,22 @@ export function App() {
     eyedropperActive,
     setEyedropperActive,
     pickBgColorFromHex,
+    maskEditMode,
+    setMaskEditMode,
+    hasOpaqueBg,
+    cutoutMask,
+    maskRevision,
+    aiCutoutStatus,
+    runAutoCutout,
+    openMaskBrushEditor,
+    pushMaskUndoSnapshot,
+    notifyMaskMutated,
+    undoMask,
+    redoMask,
+    resetManualBrush,
+    clearCutoutMask,
+    canUndoMask,
+    canRedoMask,
     loadingFile,
     loadError,
     gifResult,
@@ -95,7 +112,10 @@ export function App() {
         media={media}
         settings={settings}
         activeTab={activeTab}
-        onChangeTab={setActiveTab}
+        onChangeTab={(tab) => {
+          setMaskEditMode(false);
+          setActiveTab(tab);
+        }}
         onPickNewFile={openFilePicker}
         onLoadSample={handleLoadDemo}
         onUpdateSettings={updateSettings}
@@ -111,10 +131,18 @@ export function App() {
       {!media || !prepared ? (
         <CanvasViewport
           media={null}
+          rawBaseCanvas={null}
           prepared={null}
           settings={settings}
           previewTheme={previewTheme}
           eyedropperActive={false}
+          maskEditMode={false}
+          hasOpaqueBg={false}
+          cutoutMask={null}
+          maskRevision={0}
+          aiCutoutStatus={aiCutoutStatus}
+          canUndoMask={false}
+          canRedoMask={false}
           loadingFile={loadingFile}
           loadError={loadError}
           gifResult={null}
@@ -122,6 +150,14 @@ export function App() {
           onChangeTheme={setPreviewTheme}
           onToggleEyedropper={setEyedropperActive}
           onPickBgColor={pickBgColorFromHex}
+          onRunAutoCutout={runAutoCutout}
+          onOpenMaskBrush={openMaskBrushEditor}
+          onExitMaskEdit={() => setMaskEditMode(false)}
+          onPushMaskUndoSnapshot={pushMaskUndoSnapshot}
+          onMaskMutated={notifyMaskMutated}
+          onUndoMask={undoMask}
+          onRedoMask={redoMask}
+          onResetManualBrush={resetManualBrush}
           onUpdateSettings={updateSettings}
           onFileSelected={handleLoadFile}
           onPickNewFile={openFilePicker}
@@ -134,15 +170,26 @@ export function App() {
             prepared={prepared}
             settings={settings}
             previewTheme={previewTheme}
-            onSelectAnimation={selectAnimation}
+            onSelectAnimation={(anim) => {
+              setMaskEditMode(false);
+              selectAnimation(anim);
+            }}
           />
 
           <CanvasViewport
             media={media}
+            rawBaseCanvas={rawBaseCanvas}
             prepared={prepared}
             settings={settings}
             previewTheme={previewTheme}
             eyedropperActive={eyedropperActive}
+            maskEditMode={maskEditMode}
+            hasOpaqueBg={hasOpaqueBg}
+            cutoutMask={cutoutMask}
+            maskRevision={maskRevision}
+            aiCutoutStatus={aiCutoutStatus}
+            canUndoMask={canUndoMask}
+            canRedoMask={canRedoMask}
             loadingFile={loadingFile}
             loadError={loadError}
             gifResult={gifResult}
@@ -150,6 +197,14 @@ export function App() {
             onChangeTheme={setPreviewTheme}
             onToggleEyedropper={setEyedropperActive}
             onPickBgColor={pickBgColorFromHex}
+            onRunAutoCutout={runAutoCutout}
+            onOpenMaskBrush={openMaskBrushEditor}
+            onExitMaskEdit={() => setMaskEditMode(false)}
+            onPushMaskUndoSnapshot={pushMaskUndoSnapshot}
+            onMaskMutated={notifyMaskMutated}
+            onUndoMask={undoMask}
+            onRedoMask={redoMask}
+            onResetManualBrush={resetManualBrush}
             onUpdateSettings={updateSettings}
             onFileSelected={handleLoadFile}
             onPickNewFile={openFilePicker}
@@ -161,7 +216,16 @@ export function App() {
             settings={settings}
             gifResult={gifResult}
             eyedropperActive={eyedropperActive}
+            maskEditMode={maskEditMode}
+            cutoutMask={cutoutMask}
+            aiCutoutStatus={aiCutoutStatus}
             onToggleEyedropper={setEyedropperActive}
+            onRunAutoCutout={runAutoCutout}
+            onToggleMaskEdit={() => {
+              if (maskEditMode) setMaskEditMode(false);
+              else openMaskBrushEditor();
+            }}
+            onClearCutoutMask={clearCutoutMask}
             onUpdateSettings={updateSettings}
             onTogglePsdLayer={togglePsdLayer}
             onHideLikelyPsdBackground={hideLikelyPsdBackground}

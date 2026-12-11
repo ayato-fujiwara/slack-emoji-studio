@@ -1,6 +1,7 @@
-import type { EditorSettings, LoadedMedia } from '../../types/emoji';
+import type { CutoutMaskData, EditorSettings, LoadedMedia } from '../../types/emoji';
 import { compositePsdLayers } from '../loaders';
 import { applyBackgroundRemovalCanvas } from './backgroundRemove';
+import { applyCutoutMaskCanvas } from './cutoutMask';
 import {
   computeAlphaBBox,
   computeMinEnclosingCircle,
@@ -21,7 +22,10 @@ export interface PreparedSource {
   frameDelaysMs?: number[];
 }
 
-function getRawBaseCanvas(media: LoadedMedia, settings: EditorSettings): HTMLCanvasElement {
+export function getRawBaseCanvas(
+  media: LoadedMedia,
+  settings: EditorSettings,
+): HTMLCanvasElement {
   if (media.format === 'psd' && media.psdLayers && media.psdLayers.length > 0) {
     return compositePsdLayers(media.width, media.height, media.psdLayers);
   }
@@ -38,8 +42,19 @@ function getRawBaseCanvas(media: LoadedMedia, settings: EditorSettings): HTMLCan
 function prepareSingleCanvas(
   baseCanvas: HTMLCanvasElement,
   settings: EditorSettings,
+  cutoutMask: CutoutMaskData | null,
 ): PreparedSource {
-  let working = applyBackgroundRemovalCanvas(baseCanvas, {
+  let working = baseCanvas;
+
+  if (settings.cutoutEnabled && cutoutMask) {
+    working = applyCutoutMaskCanvas(working, cutoutMask, {
+      threshold: settings.cutoutThreshold,
+      expandPx: settings.cutoutExpandPx,
+      featherPx: settings.cutoutFeatherPx,
+    });
+  }
+
+  working = applyBackgroundRemovalCanvas(working, {
     mode: settings.bgRemoveMode,
     bgColorHex: settings.bgColorHex,
     tolerance: settings.bgTolerance,
@@ -135,8 +150,13 @@ function prepareSingleCanvas(
 export function prepareMediaSource(
   media: LoadedMedia,
   settings: EditorSettings,
+  cutoutMask: CutoutMaskData | null = null,
 ): PreparedSource {
-  const primary = prepareSingleCanvas(getRawBaseCanvas(media, settings), settings);
+  const primary = prepareSingleCanvas(
+    getRawBaseCanvas(media, settings),
+    settings,
+    cutoutMask,
+  );
 
   if (
     settings.animation === 'original' &&
@@ -144,7 +164,7 @@ export function prepareMediaSource(
     media.frames.length > 1
   ) {
     const preparedFrames = media.frames.map((frame) =>
-      prepareSingleCanvas(frame.canvas, settings),
+      prepareSingleCanvas(frame.canvas, settings, cutoutMask),
     );
     return {
       ...primary,

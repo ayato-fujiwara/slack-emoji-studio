@@ -72,6 +72,15 @@ export type FitMode = 'auto-mec' | 'bbox' | 'manual';
 export type BgRemoveMode = 'none' | 'flood-corners' | 'color-key';
 export type OutlineMode = 'none' | 'white' | 'black' | 'custom';
 export type EasingMode = 'linear' | 'ease-in-out';
+export type CutoutModel = 'isnet_quint8' | 'isnet_fp16';
+
+export interface CutoutMaskData {
+  width: number;
+  height: number;
+  aiAlpha: Uint8Array | null;
+  manualKeep: Uint8Array;
+  manualErase: Uint8Array;
+}
 
 export interface EditorSettings {
   animation: AnimationId;
@@ -88,6 +97,11 @@ export interface EditorSettings {
   baseRotationDeg: number;
   flipH: boolean;
   flipV: boolean;
+  cutoutEnabled: boolean;
+  cutoutModel: CutoutModel;
+  cutoutThreshold: number;
+  cutoutExpandPx: number;
+  cutoutFeatherPx: number;
   bgRemoveMode: BgRemoveMode;
   bgColorHex: string;
   bgTolerance: number;
