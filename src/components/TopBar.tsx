@@ -1,4 +1,4 @@
-import { Download, FolderOpen, Package } from 'lucide-react';
+import { Download, FolderOpen, Package, RotateCcw } from 'lucide-react';
 import { SAMPLE_SHARK_THUMB_URL } from '../lib/loaders/sampleLoader';
 import { SLACK_EMOJI_MAX_BYTES } from '../lib/export/gifVerifier';
 import type {
@@ -12,12 +12,15 @@ import type {
 interface TopBarProps {
   media: LoadedMedia | null;
   settings: EditorSettings;
+  autoEmojiName: string;
+  isCustomEmojiName: boolean;
   activeTab: StudioTab;
   cropEditMode?: boolean;
   onChangeTab: (tab: StudioTab) => void;
   onPickNewFile: () => void;
   onLoadSample: () => void;
-  onUpdateSettings: (patch: Partial<EditorSettings>) => void;
+  onChangeEmojiName: (value: string) => void;
+  onResetEmojiName: () => void;
   gifResult: GifExportResult | null;
   pngResult: PngExportResult | null;
   isEncoding: boolean;
@@ -30,12 +33,15 @@ interface TopBarProps {
 export function TopBar({
   media,
   settings,
+  autoEmojiName,
+  isCustomEmojiName,
   activeTab,
   cropEditMode = false,
   onChangeTab,
   onPickNewFile,
   onLoadSample,
-  onUpdateSettings,
+  onChangeEmojiName,
+  onResetEmojiName,
   gifResult,
   pngResult,
   isEncoding,
@@ -197,20 +203,37 @@ export function TopBar({
 
           {/* Group 4 (Row 2 right on <xl, right-center on xl+): Emoji Name & Size Telemetry */}
           <div className="order-5 flex shrink-0 items-center gap-2 xl:order-3">
-            <div className="hidden h-7 items-center rounded-[2px] border border-[#2A2E37] bg-[#0D0E10] px-2 font-mono text-[11px] sm:inline-flex">
+            <div
+              className={`hidden h-7 items-center rounded-[2px] border bg-[#0D0E10] px-2 font-mono text-[11px] sm:inline-flex ${
+                isCustomEmojiName ? 'border-[#3B82F6]/70' : 'border-[#2A2E37]'
+              }`}
+            >
               <span className="text-[#6B7280]">:</span>
               <input
                 type="text"
                 aria-label="Slack絵文字名"
                 value={settings.emojiName}
-                onChange={(e) =>
-                  onUpdateSettings({
-                    emojiName: e.target.value.replace(/[^a-zA-Z0-9_-]/g, '_'),
-                  })
-                }
-                className="w-28 bg-transparent px-1 font-mono text-[11px] font-medium text-[#F3F4F6] focus:outline-none"
+                placeholder={autoEmojiName}
+                onChange={(e) => onChangeEmojiName(e.target.value)}
+                onBlur={() => {
+                  if (!settings.emojiName.trim()) {
+                    onResetEmojiName();
+                  }
+                }}
+                className="w-44 bg-transparent px-1 font-mono text-[11px] font-medium text-[#F3F4F6] placeholder-[#4B5563] focus:outline-none md:w-52 xl:w-48 2xl:w-56"
               />
               <span className="text-[#6B7280]">:</span>
+              {isCustomEmojiName && (
+                <button
+                  type="button"
+                  onClick={onResetEmojiName}
+                  title={`パラメータ連動の自動命名に戻す (:${autoEmojiName}:)`}
+                  aria-label="自動命名に戻す"
+                  className="ml-1 inline-flex h-4 w-4 items-center justify-center rounded-[2px] text-[#60A5FA] transition hover:bg-[#1E2532] hover:text-white"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                </button>
+              )}
             </div>
 
             <div className="flex shrink-0 items-center gap-1.5 sm:border-l sm:border-[#26292E] sm:pl-2">

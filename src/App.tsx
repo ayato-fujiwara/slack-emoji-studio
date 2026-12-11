@@ -15,6 +15,10 @@ export function App() {
     rawBaseCanvas,
     prepared,
     settings,
+    autoEmojiName,
+    isCustomEmojiName,
+    setCustomEmojiName,
+    resetEmojiNameToAuto,
     activeTab,
     setActiveTab,
     previewTheme,
@@ -119,6 +123,8 @@ export function App() {
       <TopBar
         media={media}
         settings={settings}
+        autoEmojiName={autoEmojiName}
+        isCustomEmojiName={isCustomEmojiName}
         activeTab={activeTab}
         cropEditMode={cropEditMode}
         onChangeTab={(tab) => {
@@ -128,7 +134,8 @@ export function App() {
         }}
         onPickNewFile={openFilePicker}
         onLoadSample={handleLoadDemo}
-        onUpdateSettings={updateSettings}
+        onChangeEmojiName={setCustomEmojiName}
+        onResetEmojiName={resetEmojiNameToAuto}
         gifResult={gifResult}
         pngResult={pngResult}
         isEncoding={isEncoding}

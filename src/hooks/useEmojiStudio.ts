@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   createDefaultSettings,
   getAnimationMeta,
+  normalizeSlackShortcode,
   suggestEmojiName,
 } from '../lib/animations/registry';
 import { exportAnimatedGif } from '../lib/export/gifEncoder';
@@ -56,6 +57,7 @@ export function useEmojiStudio() {
   const [settings, setSettings] = useState<EditorSettings>(() =>
     createDefaultSettings('custom_emoji'),
   );
+  const [isCustomEmojiName, setIsCustomEmojiName] = useState(false);
   const [activeTab, setActiveTab] = useState<StudioTab>('editor');
   const [previewTheme, setPreviewTheme] = useState<PreviewTheme>('dark');
   const [eyedropperActive, setEyedropperActive] = useState(false);
@@ -130,10 +132,11 @@ export function useEmojiStudio() {
 
       if (loaded.format === 'gif' && loaded.frames && loaded.frames.length > 1) {
         nextSettings.animation = 'original';
-        nextSettings.emojiName = suggestEmojiName(loaded.baseName, 'original', 'ccw');
       }
+      nextSettings.emojiName = suggestEmojiName(loaded.baseName, nextSettings, loaded);
 
       resetMaskState();
+      setIsCustomEmojiName(false);
       setHasOpaqueBg(opaqueDetected);
       setMedia(loaded);
       setSettings(nextSettings);
@@ -188,54 +191,87 @@ export function useEmojiStudio() {
     setEyedropperActive(false);
   }, []);
 
+  const autoEmojiName = useMemo(
+    () => suggestEmojiName(media?.baseName ?? 'custom_emoji', settings, media),
+    [
+      media,
+      settings.animation,
+      settings.durationSec,
+      settings.direction,
+      settings.intensity,
+      settings.easing,
+      settings.flipH,
+      settings.flipV,
+      settings.baseRotationDeg,
+      settings.outlineMode,
+      settings.outlineColor,
+      settings.selectedGifFrameIndex,
+    ],
+  );
+
+  const setCustomEmojiName = useCallback(
+    (raw: string) => {
+      const cleaned = raw.toLowerCase().replace(/[^a-z0-9_-]/g, '_');
+      const isCustom = cleaned !== autoEmojiName;
+      setIsCustomEmojiName(isCustom);
+      setSettings((prev) => ({
+        ...prev,
+        emojiName: cleaned,
+      }));
+    },
+    [autoEmojiName],
+  );
+
+  const resetEmojiNameToAuto = useCallback(() => {
+    setIsCustomEmojiName(false);
+    setSettings((prev) => ({
+      ...prev,
+      emojiName: autoEmojiName,
+    }));
+  }, [autoEmojiName]);
+
   const updateSettings = useCallback(
     (patch: Partial<EditorSettings>) => {
+      if (patch.emojiName !== undefined && Object.keys(patch).length === 1) {
+        setCustomEmojiName(patch.emojiName);
+        return;
+      }
       setSettings((prev) => {
         const next = { ...prev, ...patch };
-        const prevAuto = suggestEmojiName(
-          media?.baseName ?? 'custom_emoji',
-          prev.animation,
-          prev.direction,
-        );
-        if (
-          (patch.animation !== undefined || patch.direction !== undefined) &&
-          prev.emojiName === prevAuto &&
-          patch.emojiName === undefined
-        ) {
+        if (!isCustomEmojiName && patch.emojiName === undefined) {
           next.emojiName = suggestEmojiName(
             media?.baseName ?? 'custom_emoji',
-            next.animation,
-            next.direction,
+            next,
+            media,
           );
         }
         return next;
       });
     },
-    [media?.baseName],
+    [isCustomEmojiName, media, setCustomEmojiName],
   );
 
   const selectAnimation = useCallback(
     (animation: AnimationId) => {
       const meta = getAnimationMeta(animation);
       setSettings((prev) => {
-        const prevAuto = suggestEmojiName(
-          media?.baseName ?? 'custom_emoji',
-          prev.animation,
-          prev.direction,
-        );
-        const keepAutoName = prev.emojiName === prevAuto;
-        return {
+        const next: EditorSettings = {
           ...prev,
           animation,
           durationSec:
             animation === 'spin' ? prev.durationSec : meta.defaultDurationSec,
-          emojiName: keepAutoName
-            ? suggestEmojiName(media?.baseName ?? 'custom_emoji', animation, prev.direction)
-            : prev.emojiName,
         };
+        if (!isCustomEmojiName) {
+          next.emojiName = suggestEmojiName(
+            media?.baseName ?? 'custom_emoji',
+            next,
+            media,
+          );
+        }
+        return next;
       });
     },
-    [media?.baseName],
+    [isCustomEmojiName, media],
   );
 
   const togglePsdLayer = useCallback((layerId: string) => {
@@ -269,18 +305,25 @@ export function useEmojiStudio() {
       try {
         const canvas = await media.renderPage(pageIndex);
         resetMaskState();
-        setSettings((prev) => ({ ...prev, cropRect: null, cutoutEnabled: false }));
-        setMedia((prev) =>
-          prev
-            ? {
-                ...prev,
-                canvas,
-                width: canvas.width,
-                height: canvas.height,
-                currentPage: pageIndex,
-              }
-            : null,
-        );
+        const nextMedia: LoadedMedia = {
+          ...media,
+          canvas,
+          width: canvas.width,
+          height: canvas.height,
+          currentPage: pageIndex,
+        };
+        setMedia(nextMedia);
+        setSettings((prev) => {
+          const next: EditorSettings = {
+            ...prev,
+            cropRect: null,
+            cutoutEnabled: false,
+          };
+          if (!isCustomEmojiName) {
+            next.emojiName = suggestEmojiName(nextMedia.baseName, next, nextMedia);
+          }
+          return next;
+        });
       } catch (err) {
         setLoadError(
           err instanceof Error ? err.message : 'アートボードの切り替えに失敗しました。',
@@ -289,7 +332,7 @@ export function useEmojiStudio() {
         setLoadingFile(false);
       }
     },
-    [media, resetMaskState],
+    [media, resetMaskState, isCustomEmojiName],
   );
 
   const uncroppedBaseCanvas = useMemo(() => {
@@ -543,6 +586,21 @@ export function useEmojiStudio() {
     return prepareMediaSource(media, settings, cutoutMask);
   }, [media, cropEditMode, isInitialCrop, settings, cutoutMask, maskRevision]);
 
+  const staticShortcode = useMemo(() => {
+    if (settings.animation === 'static') {
+      return normalizeSlackShortcode(settings.emojiName || autoEmojiName);
+    }
+    if (!isCustomEmojiName) {
+      return suggestEmojiName(
+        media?.baseName ?? 'custom_emoji',
+        { ...settings, animation: 'static' },
+        media,
+      );
+    }
+    const cleanCustom = normalizeSlackShortcode(settings.emojiName || autoEmojiName);
+    return cleanCustom.endsWith('_static') ? cleanCustom : `${cleanCustom}_static`;
+  }, [settings, autoEmojiName, isCustomEmojiName, media]);
+
   // Debounced live encoding so UI sliders stay snappy while showing real <128KB size
   useEffect(() => {
     if (!prepared) {
@@ -556,7 +614,7 @@ export function useEmojiStudio() {
 
     const timer = window.setTimeout(async () => {
       try {
-        const png = await exportStaticPng(prepared, settings);
+        const png = await exportStaticPng(prepared, settings, staticShortcode);
         if (cancelled) {
           URL.revokeObjectURL(png.url);
           return;
@@ -592,7 +650,7 @@ export function useEmojiStudio() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [prepared, settings]);
+  }, [prepared, settings, staticShortcode]);
 
   useEffect(() => {
     return () => {
@@ -602,40 +660,51 @@ export function useEmojiStudio() {
   }, []);
 
   const downloadPrimary = useCallback(() => {
+    const activeShortcode = normalizeSlackShortcode(
+      settings.emojiName || autoEmojiName,
+    );
     if (settings.animation === 'static') {
-      if (pngResult) triggerDownload(pngResult.url, pngResult.fileName);
+      if (pngResult) triggerDownload(pngResult.url, `${activeShortcode}.png`);
     } else if (gifResult) {
-      triggerDownload(gifResult.url, gifResult.fileName);
+      triggerDownload(gifResult.url, `${activeShortcode}.gif`);
     }
-  }, [settings.animation, pngResult, gifResult]);
+  }, [settings.animation, settings.emojiName, autoEmojiName, pngResult, gifResult]);
 
   const downloadStaticPng = useCallback(() => {
-    if (pngResult) triggerDownload(pngResult.url, pngResult.fileName);
-  }, [pngResult]);
+    if (pngResult) triggerDownload(pngResult.url, `${staticShortcode}.png`);
+  }, [pngResult, staticShortcode]);
 
   const downloadStarterZip = useCallback(async () => {
     if (!prepared) return;
     setIsExportingZip(true);
     try {
       const base = media?.baseName || 'custom_emoji';
-      const png = await exportStaticPng(prepared, settings);
-      const packAnims: { id: AnimationId; dur: number; suffix: string }[] = [
-        { id: 'spin', dur: settings.durationSec, suffix: `spin_${settings.direction}` },
-        { id: 'float', dur: 1.8, suffix: 'float' },
-        { id: 'bounce', dur: 0.8, suffix: 'bounce' },
-        { id: 'nod', dur: 0.7, suffix: 'nod' },
-        { id: 'shake', dur: 0.4, suffix: 'shake' },
-        { id: 'party', dur: 0.6, suffix: 'party' },
+      const packStaticName = suggestEmojiName(
+        base,
+        { ...settings, animation: 'static' },
+        media,
+      );
+      const png = await exportStaticPng(prepared, settings, packStaticName);
+      const packAnims: { id: AnimationId; dur: number }[] = [
+        { id: 'spin', dur: settings.durationSec },
+        { id: 'float', dur: 1.8 },
+        { id: 'bounce', dur: 0.8 },
+        { id: 'nod', dur: 0.7 },
+        { id: 'shake', dur: 0.4 },
+        { id: 'party', dur: 0.6 },
       ];
 
       const entries = [{ fileName: png.fileName, bytes: png.bytes }];
+      URL.revokeObjectURL(png.url);
+
       for (const item of packAnims) {
-        const res = exportAnimatedGif(prepared, {
+        const itemSettings: EditorSettings = {
           ...settings,
           animation: item.id,
           durationSec: item.dur,
-          emojiName: `${base}_${item.suffix}`,
-        });
+        };
+        itemSettings.emojiName = suggestEmojiName(base, itemSettings, media);
+        const res = exportAnimatedGif(prepared, itemSettings);
         URL.revokeObjectURL(res.url);
         entries.push({ fileName: res.fileName, bytes: res.bytes });
       }
@@ -645,7 +714,7 @@ export function useEmojiStudio() {
     } finally {
       setIsExportingZip(false);
     }
-  }, [prepared, media?.baseName, settings]);
+  }, [prepared, media, settings]);
 
   return {
     media,
@@ -653,6 +722,10 @@ export function useEmojiStudio() {
     rawBaseCanvas,
     prepared,
     settings,
+    autoEmojiName,
+    isCustomEmojiName,
+    setCustomEmojiName,
+    resetEmojiNameToAuto,
     activeTab,
     setActiveTab,
     previewTheme,

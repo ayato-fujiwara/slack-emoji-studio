@@ -1,4 +1,5 @@
 import type { EditorSettings, PngExportResult } from '../../types/emoji';
+import { normalizeSlackShortcode } from '../animations/registry';
 import { renderEmojiFrame } from '../animations/renderer';
 import { countBorderClipPixels } from '../processing/geometry';
 import type { PreparedSource } from '../processing/preprocess';
@@ -6,6 +7,7 @@ import type { PreparedSource } from '../processing/preprocess';
 export async function exportStaticPng(
   prepared: PreparedSource,
   settings: EditorSettings,
+  explicitShortcode?: string,
 ): Promise<PngExportResult> {
   const staticSettings: EditorSettings = {
     ...settings,
@@ -32,15 +34,14 @@ export async function exportStaticPng(
 
   const bytes = new Uint8Array(await blob.arrayBuffer());
   const url = URL.createObjectURL(blob);
-  const cleanName = (settings.emojiName || 'custom_emoji')
-    .replace(/_(spin|ccw|cw|static)$/, '')
-    .replace(/[^a-zA-Z0-9_-]+/g, '_');
+  const rawName = explicitShortcode || settings.emojiName || 'custom_emoji_static';
+  const cleanName = normalizeSlackShortcode(rawName);
 
   return {
     blob,
     bytes,
     url,
-    fileName: `${cleanName}_static.png`,
+    fileName: `${cleanName}.png`,
     borderClipPixels,
   };
 }

@@ -1,6 +1,6 @@
 import { applyPalette, GIFEncoder, quantize } from 'gifenc';
 import type { EditorSettings, GifExportResult } from '../../types/emoji';
-import { getAnimationMeta } from '../animations/registry';
+import { getAnimationMeta, normalizeSlackShortcode } from '../animations/registry';
 import { renderEmojiFrame } from '../animations/renderer';
 import { countBorderClipPixels } from '../processing/geometry';
 import { binarizeAlphaForGif } from '../processing/imageEffects';
@@ -483,7 +483,7 @@ export function exportAnimatedGif(
   const blobBytes = new Uint8Array(result.bytes);
   const blob = new Blob([blobBytes], { type: 'image/gif' });
   const url = URL.createObjectURL(blob);
-  const cleanName = (settings.emojiName || 'custom_emoji').replace(/[^a-zA-Z0-9_-]+/g, '_');
+  const cleanName = normalizeSlackShortcode(settings.emojiName || 'custom_emoji');
 
   return {
     blob,

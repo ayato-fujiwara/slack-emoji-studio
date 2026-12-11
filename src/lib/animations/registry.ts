@@ -2,6 +2,7 @@ import type {
   AnimationCategory,
   AnimationId,
   EditorSettings,
+  LoadedMedia,
 } from '../../types/emoji';
 
 export interface AnimationPresetMeta {
@@ -272,8 +273,114 @@ export function getAnimationMeta(id: AnimationId): AnimationPresetMeta {
   );
 }
 
+export type EmojiNamingParameters = Pick<
+  EditorSettings,
+  | 'animation'
+  | 'durationSec'
+  | 'direction'
+  | 'intensity'
+  | 'easing'
+  | 'flipH'
+  | 'flipV'
+  | 'baseRotationDeg'
+  | 'outlineMode'
+  | 'outlineColor'
+  | 'selectedGifFrameIndex'
+>;
+
+export type EmojiNamingMediaContext = Pick<
+  LoadedMedia,
+  'format' | 'pageCount' | 'currentPage'
+> & {
+  frames?: { length: number };
+};
+
+export function normalizeSlackShortcode(raw: string): string {
+  return (
+    raw
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '_')
+      .replace(/_+/g, '_')
+      .replace(/^[_-]+|[_-]+$/g, '') || 'custom_emoji'
+  );
+}
+
+export function suggestEmojiName(
+  baseName: string,
+  params: EmojiNamingParameters,
+  media?: EmojiNamingMediaContext | null,
+): string {
+  const cleanBase = normalizeSlackShortcode(baseName || 'custom_emoji');
+  const tokens: string[] = [cleanBase];
+
+  if ((media?.pageCount ?? 1) > 1 && (media?.currentPage ?? 0) > 0) {
+    tokens.push(`p${(media?.currentPage ?? 0) + 1}`);
+  }
+
+  if (
+    media?.format === 'gif' &&
+    (media.frames?.length ?? 0) > 1 &&
+    params.animation !== 'original' &&
+    params.selectedGifFrameIndex > 0
+  ) {
+    tokens.push(`f${params.selectedGifFrameIndex + 1}`);
+  }
+
+  const meta = getAnimationMeta(params.animation);
+
+  if (params.animation === 'static') {
+    tokens.push('static');
+  } else if (params.animation === 'original') {
+    tokens.push('orig');
+  } else {
+    tokens.push(params.animation);
+
+    if (meta.supportsDirection) {
+      tokens.push(params.direction);
+    }
+
+    const durationMs = Math.max(10, Math.round(params.durationSec * 1000));
+    tokens.push(`${durationMs}ms`);
+
+    if (params.animation === 'spin' && params.easing !== 'linear') {
+      tokens.push('ease');
+    }
+
+    const roundedIntensity = Math.round(params.intensity);
+    if (meta.supportsIntensity && roundedIntensity !== 100) {
+      tokens.push(`int${roundedIntensity}`);
+    }
+  }
+
+  if (params.flipH && params.flipV) {
+    tokens.push('fliphv');
+  } else if (params.flipH) {
+    tokens.push('fliph');
+  } else if (params.flipV) {
+    tokens.push('flipv');
+  }
+
+  const roundedRot = Math.round(params.baseRotationDeg);
+  if (roundedRot !== 0) {
+    tokens.push(`rot${roundedRot}`);
+  }
+
+  if (params.outlineMode !== 'none') {
+    if (params.outlineMode === 'white') {
+      tokens.push('outline_w');
+    } else if (params.outlineMode === 'black') {
+      tokens.push('outline_b');
+    } else {
+      const hex = params.outlineColor.replace(/[^a-fA-F0-9]/g, '').toLowerCase();
+      tokens.push(hex ? `outline_${hex}` : 'outline');
+    }
+  }
+
+  return normalizeSlackShortcode(tokens.join('_'));
+}
+
 export function createDefaultSettings(baseName = 'custom_emoji'): EditorSettings {
-  return {
+  const defaults: EditorSettings = {
     animation: 'spin',
     durationSec: 1.0,
     direction: 'ccw',
@@ -313,18 +420,8 @@ export function createDefaultSettings(baseName = 'custom_emoji'): EditorSettings
     supersample: true,
     dither: false,
     selectedGifFrameIndex: 0,
-    emojiName: `${baseName}_spin_ccw`,
+    emojiName: '',
   };
-}
-
-export function suggestEmojiName(
-  baseName: string,
-  animation: AnimationId,
-  direction: 'ccw' | 'cw',
-): string {
-  const cleanBase = baseName || 'emoji';
-  if (animation === 'static') return `${cleanBase}_static`;
-  if (animation === 'spin') return `${cleanBase}_spin_${direction}`;
-  if (animation === 'original') return `${cleanBase}_emoji`;
-  return `${cleanBase}_${animation}`;
+  defaults.emojiName = suggestEmojiName(baseName, defaults);
+  return defaults;
 }

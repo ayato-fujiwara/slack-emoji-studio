@@ -1,6 +1,10 @@
 import { Check, Download, Package, Sliders } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { getAnimationMeta, SPEED_PRESETS } from '../lib/animations/registry';
+import {
+  getAnimationMeta,
+  SPEED_PRESETS,
+  suggestEmojiName,
+} from '../lib/animations/registry';
 import {
   drawMotionTileFrame,
   prepareThumbnailSprite,
@@ -86,15 +90,25 @@ export function SpeedMatrixView({
     );
   };
 
-  const downloadOne = (durationSec: number, tag: string, id: string) => {
+  const buildPresetName = (durationSec: number) =>
+    suggestEmojiName(
+      media.baseName || 'custom_emoji',
+      {
+        ...settings,
+        animation: targetAnim,
+        durationSec,
+      },
+      media,
+    );
+
+  const downloadOne = (durationSec: number, id: string) => {
     setBusyId(id);
     try {
-      const base = media.baseName || 'emoji';
       const res = exportAnimatedGif(prepared, {
         ...settings,
         animation: targetAnim,
         durationSec,
-        emojiName: `${base}_${targetAnim}_${tag.replace('秒', 's')}`,
+        emojiName: buildPresetName(durationSec),
       });
       triggerDownload(res.url, res.fileName);
       setTimeout(() => URL.revokeObjectURL(res.url), 1000);
@@ -108,13 +122,13 @@ export function SpeedMatrixView({
     if (chosen.length === 0) return;
     setZipBusy(true);
     try {
-      const base = media.baseName || 'emoji';
+      const base = media.baseName || 'custom_emoji';
       const entries = chosen.map((sp) => {
         const res = exportAnimatedGif(prepared, {
           ...settings,
           animation: targetAnim,
           durationSec: sp.durationSec,
-          emojiName: `${base}_${targetAnim}_${sp.tag.replace('秒', 's')}`,
+          emojiName: buildPresetName(sp.durationSec),
         });
         URL.revokeObjectURL(res.url);
         return { fileName: res.fileName, bytes: res.bytes };
@@ -205,6 +219,7 @@ export function SpeedMatrixView({
           {SPEED_PRESETS.map((sp) => {
             const checked = selectedIds.includes(sp.id);
             const active = Math.abs(settings.durationSec - sp.durationSec) < 0.015;
+            const presetShortcode = buildPresetName(sp.durationSec);
             return (
               <div
                 key={sp.id}
@@ -275,7 +290,11 @@ export function SpeedMatrixView({
                   </div>
                 </div>
 
-                <div className="mt-3 flex gap-2 border-t border-[#26292E] pt-3">
+                <div className="mt-2 truncate border border-[#22252B] bg-[#0D0E10] px-2 py-1 font-mono text-[10px] text-[#9CA3AF]" title={`:${presetShortcode}:`}>
+                  :{presetShortcode}:
+                </div>
+
+                <div className="mt-2.5 flex gap-2 border-t border-[#26292E] pt-2.5">
                   <button
                     type="button"
                     onClick={() => onPickSpeed(sp.durationSec)}
@@ -286,7 +305,7 @@ export function SpeedMatrixView({
                   </button>
                   <button
                     type="button"
-                    onClick={() => downloadOne(sp.durationSec, sp.tag, sp.id)}
+                    onClick={() => downloadOne(sp.durationSec, sp.id)}
                     disabled={busyId === sp.id}
                     className="inline-flex h-7 items-center gap-1 rounded-[2px] bg-[#2563EB] px-3 text-[11px] font-semibold text-white hover:bg-[#3B82F6] disabled:opacity-40"
                   >
