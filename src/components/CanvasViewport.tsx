@@ -22,6 +22,7 @@ import {
 import { getAnimationMeta } from '../lib/animations/registry';
 import { renderEmojiFrame } from '../lib/animations/renderer';
 import { computeFrameSchedule } from '../lib/export/gifEncoder';
+import { SAMPLE_SHARK_THUMB_URL } from '../lib/loaders/sampleLoader';
 import { rgbToHex } from '../lib/processing/backgroundRemove';
 import { prepareMediaSource, type PreparedSource } from '../lib/processing/preprocess';
 import type { AiCutoutStatus } from '../hooks/useEmojiStudio';
@@ -285,22 +286,43 @@ export function CanvasViewport({
               AI · PSD · PNG · JPG · HEIC · GIF · SVG · WEBP · PDF
             </div>
 
-            <div className="mt-6 flex flex-wrap items-center justify-center gap-2">
+            <div className="mt-6 flex flex-col items-center gap-3">
               <button
                 type="button"
                 onClick={onPickNewFile}
                 disabled={loadingFile}
-                className="h-8 rounded-[2px] bg-[#2563EB] px-4 text-xs font-semibold text-white transition hover:bg-[#3B82F6] disabled:opacity-40"
+                className="h-8 rounded-[2px] bg-[#2563EB] px-5 text-xs font-semibold text-white transition hover:bg-[#3B82F6] disabled:opacity-40"
               >
                 ファイルを開く…
               </button>
+
+              <div className="flex w-full items-center gap-2 text-[10px] text-[#525866]">
+                <div className="h-px flex-1 bg-[#22252B]" />
+                <span>または</span>
+                <div className="h-px flex-1 bg-[#22252B]" />
+              </div>
+
               <button
                 type="button"
                 onClick={onLoadSample}
                 disabled={loadingFile}
-                className="h-8 rounded-[2px] border border-[#2D313A] bg-[#1C1F24] px-4 text-xs font-medium text-[#E5E7EB] transition hover:border-[#414754] hover:bg-[#23272E] disabled:opacity-40"
+                className="group flex w-full items-center gap-3 rounded-[2px] border border-[#2D313A] bg-[#171A1F] p-2 text-left transition hover:border-[#3B82F6] hover:bg-[#1C2027] disabled:opacity-40"
               >
-                サンプル (サメ.ai) を読み込む
+                <div className="checker-dark flex h-11 w-11 shrink-0 items-center justify-center border border-[#26292E] p-1">
+                  <img
+                    src={SAMPLE_SHARK_THUMB_URL}
+                    alt="サメのぬいぐるみ サンプル"
+                    className="h-full w-full object-contain"
+                  />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-semibold text-[#F3F4F6] group-hover:text-white">
+                    サンプル (サメ.ai) を読み込む
+                  </div>
+                  <div className="mt-0.5 font-mono text-[10px] text-[#9CA3AF]">
+                    Shark_footage_サメのぬいぐるみ.ai · 透過ベクター
+                  </div>
+                </div>
               </button>
             </div>
           </div>

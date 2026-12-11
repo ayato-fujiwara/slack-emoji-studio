@@ -1,4 +1,5 @@
 import { Download, FolderOpen, Package } from 'lucide-react';
+import { SAMPLE_SHARK_THUMB_URL } from '../lib/loaders/sampleLoader';
 import { SLACK_EMOJI_MAX_BYTES } from '../lib/export/gifVerifier';
 import type {
   EditorSettings,
@@ -99,8 +100,13 @@ export function TopBar({
           <button
             type="button"
             onClick={onLoadSample}
-            className="inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-[2px] border border-[#2D313A] bg-[#1C1F24] px-2 text-[11px] font-medium text-[#D1D5DB] transition hover:border-[#414754] hover:bg-[#23272E]"
+            className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[2px] border border-[#2D313A] bg-[#1C1F24] px-2 text-[11px] font-medium text-[#D1D5DB] transition hover:border-[#414754] hover:bg-[#23272E]"
           >
+            <img
+              src={SAMPLE_SHARK_THUMB_URL}
+              alt=""
+              className="h-4 w-4 shrink-0 object-contain"
+            />
             <span className="sm:hidden">サンプル</span>
             <span className="hidden sm:inline">サンプル .ai</span>
           </button>
