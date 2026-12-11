@@ -85,7 +85,7 @@ export function App() {
       <input
         ref={fileInputRef}
         type="file"
-        accept=".ai,.psd,.png,.jpg,.jpeg,.gif,.svg,.webp,.pdf,image/*,application/pdf"
+        accept=".ai,.psd,.png,.jpg,.jpeg,.heic,.heif,.gif,.svg,.webp,.pdf,image/*,image/heic,image/heif,application/pdf"
         onChange={handleFileInput}
         className="hidden"
         aria-label="画像ファイルアップロード"

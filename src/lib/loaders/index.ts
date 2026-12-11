@@ -1,6 +1,7 @@
 import type { LoadedMedia, SourceFormat } from '../../types/emoji';
 import { loadAiOrPdf } from './aiPdfLoader';
 import { loadGifBuffer } from './gifLoader';
+import { loadHeicFile } from './heicLoader';
 import { loadPsdBuffer } from './psdLoader';
 import { loadRasterOrSvg } from './rasterLoader';
 
@@ -22,6 +23,7 @@ export function detectFormat(file: File): SourceFormat | null {
   if (lower.endsWith('.gif')) return 'gif';
   if (lower.endsWith('.png')) return 'png';
   if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'jpg';
+  if (lower.endsWith('.heic') || lower.endsWith('.heif')) return 'heic';
   if (lower.endsWith('.webp')) return 'webp';
   if (lower.endsWith('.svg')) return 'svg';
 
@@ -31,6 +33,14 @@ export function detectFormat(file: File): SourceFormat | null {
   if (mime === 'image/gif') return 'gif';
   if (mime === 'image/png') return 'png';
   if (mime === 'image/jpeg') return 'jpg';
+  if (
+    mime === 'image/heic' ||
+    mime === 'image/heif' ||
+    mime === 'image/heic-sequence' ||
+    mime === 'image/heif-sequence'
+  ) {
+    return 'heic';
+  }
   if (mime === 'image/webp') return 'webp';
   if (mime === 'image/svg+xml') return 'svg';
 
@@ -41,7 +51,7 @@ export async function loadMediaFile(file: File): Promise<LoadedMedia> {
   const format = detectFormat(file);
   if (!format || format === 'demo') {
     throw new Error(
-      `未対応のファイル形式です (${file.name})。.ai / .psd / .png / .jpg / .gif / .svg / .webp / .pdf に対応しています。`,
+      `未対応のファイル形式です (${file.name})。.ai / .psd / .png / .jpg / .heic / .gif / .svg / .webp / .pdf に対応しています。`,
     );
   }
 
@@ -62,9 +72,14 @@ export async function loadMediaFile(file: File): Promise<LoadedMedia> {
     return loadGifBuffer(new Uint8Array(buffer), file.name, baseName);
   }
 
+  if (format === 'heic') {
+    return loadHeicFile(file, file.name, baseName);
+  }
+
   return loadRasterOrSvg(file, file.name, baseName, format);
 }
 
 export { loadSampleSharkAi } from './sampleLoader';
 export { compositePsdLayers } from './psdLoader';
 export { hasPdfHeader } from './aiPdfLoader';
+export { hasHeicHeader } from './heicLoader';

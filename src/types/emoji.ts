@@ -4,6 +4,7 @@ export type SourceFormat =
   | 'psd'
   | 'png'
   | 'jpg'
+  | 'heic'
   | 'gif'
   | 'webp'
   | 'svg'

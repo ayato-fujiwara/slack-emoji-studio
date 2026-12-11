@@ -226,7 +226,7 @@ export function CanvasViewport({
               画像ファイルをドロップ または ⌘V で貼り付け
             </div>
             <div className="mt-2 font-mono text-[10px] tracking-[0.06em] text-[#6B7280]">
-              AI · PSD · PNG · JPG · GIF · SVG · WEBP · PDF
+              AI · PSD · PNG · JPG · HEIC · GIF · SVG · WEBP · PDF
             </div>
 
             <div className="mt-6 flex flex-wrap items-center justify-center gap-2">

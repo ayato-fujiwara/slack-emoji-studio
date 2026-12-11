@@ -1,6 +1,6 @@
 # Slack Emoji Studio
 
-`.ai` / `.psd` / `.png` / `.jpg` / `.gif` / `.svg` / `.webp` / `.pdf` など主要な画像・デザインファイルから、Slackのカスタム絵文字規格（**128×128 px・128 KB未満・背景透過**）に最適化した静止画 PNG およびアニメーション GIF を**ブラウザ上だけで手軽かつ高精度に作成**できる Web アプリケーションです。
+`.ai` / `.psd` / `.png` / `.jpg` / `.heic` / `.gif` / `.svg` / `.webp` / `.pdf` など主要な画像・デザインファイルから、Slackのカスタム絵文字規格（**128×128 px・128 KB未満・背景透過**）に最適化した静止画 PNG およびアニメーション GIF を**ブラウザ上だけで手軽かつ高精度に作成**できる Web アプリケーションです。
 
 * **公開デモ (GitHub Pages)**: https://ayato-fujiwara.github.io/slack-emoji-studio/
 
@@ -14,6 +14,7 @@
 - **`.ai` / `.pdf`**（PDF.js）: Illustrator の PDF互換データや PDF を透明背景のまま高精細レンダリング（複数アートボード・複数ページ切り替え対応）
 - **`.psd`**（ag-psd）: Photoshop ファイルのレイヤー一覧表示・表示/非表示の切り替え、背景レイヤーのワンクリック非表示に対応
 - **`.gif`**（omggif）: 既存のアニメーション GIF をフレーム単位で分解し、128×128・128KB未満に再最適化したり、1フレームだけ切り出して別アニメに変換可能
+- **`.heic` / `.heif`**（heic-to）: iPhone 写真などの HEIC / HEIF 画像をブラウザ内で直接デコード（Chrome / Safari / Edge 全対応）
 - **`.png` / `.jpg` / `.webp` / `.svg`**: クリップボード貼り付け（`⌘V` / `Ctrl+V`）やドラッグ＆ドロップにも対応
 
 ### 2. 見切れゼロ・高精細なSlack最適化エンジン

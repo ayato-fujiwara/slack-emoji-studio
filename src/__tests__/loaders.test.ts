@@ -4,7 +4,8 @@ import { GifReader } from 'omggif';
 import { describe, expect, it } from 'vitest';
 import { encodeFramesToGifBytes } from '../lib/export/gifEncoder';
 import { hasPdfHeader } from '../lib/loaders/aiPdfLoader';
-import { sanitizeEmojiName } from '../lib/loaders';
+import { hasHeicHeader } from '../lib/loaders/heicLoader';
+import { detectFormat, sanitizeEmojiName } from '../lib/loaders';
 
 describe('media format loaders & parsers', () => {
   it('validates PDF-compatible .ai header and rejects legacy non-PDF headers', () => {
@@ -93,5 +94,26 @@ describe('media format loaders & parsers', () => {
     const bytes = readFileSync(sampleUrl);
     expect(bytes.length).toBeGreaterThan(100_000);
     expect(hasPdfHeader(new Uint8Array(bytes))).toBe(true);
+  });
+
+  it('detects .heic/.heif files and validates ISO BMFF ftyp HEIC header', () => {
+    const fakeHeic = new File([new Uint8Array([0])], 'IMG_1234.HEIC', {
+      type: 'image/heic',
+    });
+    const fakeHeif = new File([new Uint8Array([0])], 'photo.heif', { type: '' });
+    expect(detectFormat(fakeHeic)).toBe('heic');
+    expect(detectFormat(fakeHeif)).toBe('heic');
+
+    // Minimal valid ISO BMFF ftyp box with major brand 'heic'
+    const validHeicBytes = new Uint8Array([
+      0x00, 0x00, 0x00, 0x18,
+      0x66, 0x74, 0x79, 0x70, // ftyp
+      0x68, 0x65, 0x69, 0x63, // heic
+      0x00, 0x00, 0x00, 0x00,
+      0x6d, 0x69, 0x66, 0x31, // mif1
+      0x68, 0x65, 0x69, 0x63, // heic
+    ]);
+    expect(hasHeicHeader(validHeicBytes)).toBe(true);
+    expect(hasHeicHeader(new TextEncoder().encode('%PDF-1.6'))).toBe(false);
   });
 });
