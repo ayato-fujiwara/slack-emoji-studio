@@ -13,6 +13,7 @@ interface TopBarProps {
   media: LoadedMedia | null;
   settings: EditorSettings;
   activeTab: StudioTab;
+  cropEditMode?: boolean;
   onChangeTab: (tab: StudioTab) => void;
   onPickNewFile: () => void;
   onLoadSample: () => void;
@@ -30,6 +31,7 @@ export function TopBar({
   media,
   settings,
   activeTab,
+  cropEditMode = false,
   onChangeTab,
   onPickNewFile,
   onLoadSample,
@@ -119,7 +121,10 @@ export function TopBar({
               {media.fileName}
             </span>
             <span className="whitespace-nowrap tabular-nums text-[#6B7280]">
-              {media.width}×{media.height} · {media.format.toUpperCase()}
+              {settings.cropRect
+                ? `${settings.cropRect.width}×${settings.cropRect.height} (元 ${media.width}×${media.height})`
+                : `${media.width}×${media.height}`}{' '}
+              · {media.format.toUpperCase()}
             </span>
           </div>
         )}
@@ -143,7 +148,7 @@ export function TopBar({
             <button
               type="button"
               onClick={onDownloadZipPack}
-              disabled={isExportingZip}
+              disabled={isExportingZip || cropEditMode || !pngResult}
               title="静止画＋定番6種のGIFをZIPで一括保存"
               className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[#2D313A] bg-[#1C1F24] px-2 text-[11px] font-medium text-[#D1D5DB] transition hover:border-[#414754] hover:bg-[#23272E] disabled:opacity-40"
             >
@@ -220,7 +225,11 @@ export function TopBar({
               />
               <div className="flex flex-col gap-0.5">
                 <div className="whitespace-nowrap font-mono text-[10px] leading-none tabular-nums text-[#D1D5DB]">
-                  {isEncoding ? '計算中…' : `${activeKB} / 128 KB`}
+                  {cropEditMode && !pngResult && !gifResult
+                    ? 'トリミング中…'
+                    : isEncoding
+                      ? '計算中…'
+                      : `${activeKB} / 128 KB`}
                 </div>
                 <div className="h-[3px] w-16 bg-[#26292E]">
                   <div

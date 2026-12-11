@@ -1,6 +1,7 @@
 import type { CutoutMaskData, EditorSettings, LoadedMedia } from '../../types/emoji';
 import { compositePsdLayers } from '../loaders';
 import { applyBackgroundRemovalCanvas } from './backgroundRemove';
+import { applySourceCropCanvas } from './crop';
 import { applyCutoutMaskCanvas } from './cutoutMask';
 import {
   computeAlphaBBox,
@@ -22,9 +23,9 @@ export interface PreparedSource {
   frameDelaysMs?: number[];
 }
 
-export function getRawBaseCanvas(
+export function getUncroppedBaseCanvas(
   media: LoadedMedia,
-  settings: EditorSettings,
+  settings: Pick<EditorSettings, 'selectedGifFrameIndex'>,
 ): HTMLCanvasElement {
   if (media.format === 'psd' && media.psdLayers && media.psdLayers.length > 0) {
     return compositePsdLayers(media.width, media.height, media.psdLayers);
@@ -37,6 +38,14 @@ export function getRawBaseCanvas(
     return media.frames[idx].canvas;
   }
   return media.canvas;
+}
+
+export function getRawBaseCanvas(
+  media: LoadedMedia,
+  settings: Pick<EditorSettings, 'selectedGifFrameIndex' | 'cropRect'>,
+): HTMLCanvasElement {
+  const uncropped = getUncroppedBaseCanvas(media, settings);
+  return applySourceCropCanvas(uncropped, settings.cropRect);
 }
 
 function prepareSingleCanvas(
@@ -164,7 +173,11 @@ export function prepareMediaSource(
     media.frames.length > 1
   ) {
     const preparedFrames = media.frames.map((frame) =>
-      prepareSingleCanvas(frame.canvas, settings, cutoutMask),
+      prepareSingleCanvas(
+        applySourceCropCanvas(frame.canvas, settings.cropRect),
+        settings,
+        cutoutMask,
+      ),
     );
     return {
       ...primary,

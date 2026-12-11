@@ -279,6 +279,7 @@ export function createDefaultSettings(baseName = 'custom_emoji'): EditorSettings
     direction: 'ccw',
     intensity: 100,
     easing: 'linear',
+    cropRect: null,
     fitMode: 'auto-mec',
     autoTrim: true,
     paddingPx: 4,

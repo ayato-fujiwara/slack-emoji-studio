@@ -1,6 +1,7 @@
 import {
   ChevronDown,
   ChevronRight,
+  Crop,
   Eye,
   EyeOff,
   FlipHorizontal,
@@ -29,6 +30,8 @@ interface InspectorDockProps {
   maskEditMode: boolean;
   cutoutMask: CutoutMaskData | null;
   aiCutoutStatus: AiCutoutStatus;
+  onOpenCropEditor: () => void;
+  onClearCrop: () => void;
   onToggleEyedropper: (active: boolean) => void;
   onRunAutoCutout: () => void;
   onToggleMaskEdit: () => void;
@@ -99,6 +102,8 @@ export function InspectorDock({
   maskEditMode,
   cutoutMask,
   aiCutoutStatus,
+  onOpenCropEditor,
+  onClearCrop,
   onToggleEyedropper,
   onRunAutoCutout,
   onToggleMaskEdit,
@@ -338,6 +343,38 @@ export function InspectorDock({
             <RotateCcw className="h-3 w-3" />
             リセット
           </button>
+        </div>
+
+        <div className="flex items-center justify-between gap-2 border border-[#26292E] bg-[#0D0E10] px-2.5 py-2">
+          <div className="min-w-0">
+            <div className="text-[10px] font-medium text-[#D1D5DB]">
+              元画像の切り出し範囲
+            </div>
+            <div className="truncate font-mono text-[10px] tabular-nums text-[#9CA3AF]">
+              {settings.cropRect
+                ? `${settings.cropRect.width}×${settings.cropRect.height} px (X:${settings.cropRect.x} Y:${settings.cropRect.y})`
+                : `画像全体 (${media.width}×${media.height} px)`}
+            </div>
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            {settings.cropRect && (
+              <button
+                type="button"
+                onClick={onClearCrop}
+                className="h-6 rounded-[2px] border border-[#2D313A] bg-[#141619] px-2 text-[10px] font-medium text-[#9CA3AF] transition hover:text-white"
+              >
+                解除
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onOpenCropEditor}
+              className="inline-flex h-6 items-center gap-1 rounded-[2px] border border-[#3B82F6]/60 bg-[#17233A] px-2 text-[10px] font-semibold text-[#93C5FD] transition hover:bg-[#1E2F4D] hover:text-white"
+            >
+              <Crop className="h-3 w-3" />
+              範囲変更
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-[84px_1fr] items-center gap-2">

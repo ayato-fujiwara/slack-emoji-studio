@@ -18,13 +18,16 @@ import {
   hasOpaqueBackgroundRgba,
   snapshotManualLayers,
 } from '../lib/processing/cutoutMask';
+import { isFullImageCrop } from '../lib/processing/crop';
 import {
   getRawBaseCanvas,
+  getUncroppedBaseCanvas,
   prepareMediaSource,
   type PreparedSource,
 } from '../lib/processing/preprocess';
 import type {
   AnimationId,
+  CropRect,
   CutoutMaskData,
   EditorSettings,
   GifExportResult,
@@ -56,6 +59,8 @@ export function useEmojiStudio() {
   const [activeTab, setActiveTab] = useState<StudioTab>('editor');
   const [previewTheme, setPreviewTheme] = useState<PreviewTheme>('dark');
   const [eyedropperActive, setEyedropperActive] = useState(false);
+  const [cropEditMode, setCropEditMode] = useState(false);
+  const [isInitialCrop, setIsInitialCrop] = useState(false);
   const [maskEditMode, setMaskEditMode] = useState(false);
   const [hasOpaqueBg, setHasOpaqueBg] = useState(false);
   const [loadingFile, setLoadingFile] = useState(false);
@@ -100,7 +105,8 @@ export function useEmojiStudio() {
   }, []);
 
   const applyNewMedia = useCallback(
-    (loaded: LoadedMedia) => {
+    (loaded: LoadedMedia, options?: { openInitialCrop?: boolean }) => {
+      const openInitialCrop = options?.openInitialCrop ?? false;
       const nextSettings = createDefaultSettings(loaded.baseName);
       let opaqueDetected = false;
 
@@ -133,6 +139,8 @@ export function useEmojiStudio() {
       setSettings(nextSettings);
       setLoadError(null);
       setEyedropperActive(false);
+      setCropEditMode(openInitialCrop);
+      setIsInitialCrop(openInitialCrop);
       setActiveTab('editor');
     },
     [resetMaskState],
@@ -144,7 +152,7 @@ export function useEmojiStudio() {
       setLoadError(null);
       try {
         const loaded = await loadMediaFile(file);
-        applyNewMedia(loaded);
+        applyNewMedia(loaded, { openInitialCrop: true });
       } catch (err) {
         setLoadError(
           err instanceof Error ? err.message : 'ファイルの読み込みに失敗しました。',
@@ -161,7 +169,7 @@ export function useEmojiStudio() {
     setLoadError(null);
     try {
       const demo = await loadSampleSharkAi();
-      applyNewMedia(demo);
+      applyNewMedia(demo, { openInitialCrop: false });
     } catch (err) {
       setLoadError(
         err instanceof Error ? err.message : 'サンプルの読み込みに失敗しました。',
@@ -261,6 +269,7 @@ export function useEmojiStudio() {
       try {
         const canvas = await media.renderPage(pageIndex);
         resetMaskState();
+        setSettings((prev) => ({ ...prev, cropRect: null, cutoutEnabled: false }));
         setMedia((prev) =>
           prev
             ? {
@@ -283,11 +292,123 @@ export function useEmojiStudio() {
     [media, resetMaskState],
   );
 
+  const uncroppedBaseCanvas = useMemo(() => {
+    if (!media) return null;
+    return getUncroppedBaseCanvas(media, settings);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [media, settings.selectedGifFrameIndex]);
+
   const rawBaseCanvas = useMemo(() => {
     if (!media) return null;
     return getRawBaseCanvas(media, settings);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [media, settings.selectedGifFrameIndex]);
+  }, [media, settings.selectedGifFrameIndex, settings.cropRect]);
+
+  useEffect(() => {
+    if (!rawBaseCanvas) {
+      setHasOpaqueBg(false);
+      return;
+    }
+    const ctx = rawBaseCanvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return;
+    const data = ctx.getImageData(0, 0, rawBaseCanvas.width, rawBaseCanvas.height).data;
+    setHasOpaqueBg(hasOpaqueBackgroundRgba(data, rawBaseCanvas.width, rawBaseCanvas.height));
+  }, [rawBaseCanvas]);
+
+  const openCropEditor = useCallback(() => {
+    if (!media) return;
+    setMaskEditMode(false);
+    setEyedropperActive(false);
+    setActiveTab('editor');
+    setIsInitialCrop(false);
+    setCropEditMode(true);
+  }, [media]);
+
+  const applyCrop = useCallback(
+    (nextRect: CropRect | null) => {
+      if (!uncroppedBaseCanvas) {
+        setCropEditMode(false);
+        setIsInitialCrop(false);
+        return;
+      }
+      const normalized =
+        !nextRect ||
+        isFullImageCrop(nextRect, uncroppedBaseCanvas.width, uncroppedBaseCanvas.height)
+          ? null
+          : nextRect;
+
+      const prev = settings.cropRect;
+      const changed =
+        (prev === null) !== (normalized === null) ||
+        (prev !== null &&
+          normalized !== null &&
+          (prev.x !== normalized.x ||
+            prev.y !== normalized.y ||
+            prev.width !== normalized.width ||
+            prev.height !== normalized.height));
+
+      if (changed && cutoutMask) {
+        resetMaskState();
+      }
+
+      let detectedBgHex: string | undefined;
+      if (changed && normalized && settings.bgRemoveMode === 'none') {
+        const ctx = uncroppedBaseCanvas.getContext('2d', { willReadFrequently: true });
+        if (ctx) {
+          const sub = ctx.getImageData(
+            normalized.x,
+            normalized.y,
+            normalized.width,
+            normalized.height,
+          ).data;
+          const corner = detectDominantCornerColor(
+            sub,
+            normalized.width,
+            normalized.height,
+          );
+          if (corner) {
+            detectedBgHex = rgbToHex(corner.r, corner.g, corner.b);
+          }
+        }
+      }
+
+      setSettings((s) => ({
+        ...s,
+        cropRect: normalized,
+        ...(detectedBgHex ? { bgColorHex: detectedBgHex } : {}),
+        ...(changed && cutoutMask ? { cutoutEnabled: false } : {}),
+      }));
+      setCropEditMode(false);
+      setIsInitialCrop(false);
+    },
+    [
+      uncroppedBaseCanvas,
+      settings.cropRect,
+      settings.bgRemoveMode,
+      cutoutMask,
+      resetMaskState,
+    ],
+  );
+
+  const skipOrCancelCrop = useCallback(() => {
+    if (isInitialCrop) {
+      setSettings((s) => ({ ...s, cropRect: null }));
+    }
+    setCropEditMode(false);
+    setIsInitialCrop(false);
+  }, [isInitialCrop]);
+
+  const clearCrop = useCallback(() => {
+    if (!settings.cropRect) return;
+    if (cutoutMask) {
+      resetMaskState();
+    }
+    setSettings((s) => ({
+      ...s,
+      cropRect: null,
+      ...(cutoutMask ? { cutoutEnabled: false } : {}),
+    }));
+  }, [settings.cropRect, cutoutMask, resetMaskState]);
 
   const runAutoCutout = useCallback(async () => {
     if (!rawBaseCanvas || aiCutoutStatus.running) return;
@@ -356,6 +477,8 @@ export function useEmojiStudio() {
       cutoutEnabled: true,
     }));
     setEyedropperActive(false);
+    setCropEditMode(false);
+    setIsInitialCrop(false);
     setActiveTab('editor');
     setMaskEditMode(true);
   }, [rawBaseCanvas, cutoutMask, syncHistoryCounts]);
@@ -414,11 +537,11 @@ export function useEmojiStudio() {
   }, [resetMaskState]);
 
   const prepared: PreparedSource | null = useMemo(() => {
-    if (!media) return null;
+    if (!media || (cropEditMode && isInitialCrop)) return null;
     // Depend on maskRevision so in-place manual brush strokes trigger recalculation
     void maskRevision;
     return prepareMediaSource(media, settings, cutoutMask);
-  }, [media, settings, cutoutMask, maskRevision]);
+  }, [media, cropEditMode, isInitialCrop, settings, cutoutMask, maskRevision]);
 
   // Debounced live encoding so UI sliders stay snappy while showing real <128KB size
   useEffect(() => {
@@ -526,6 +649,7 @@ export function useEmojiStudio() {
 
   return {
     media,
+    uncroppedBaseCanvas,
     rawBaseCanvas,
     prepared,
     settings,
@@ -536,6 +660,12 @@ export function useEmojiStudio() {
     eyedropperActive,
     setEyedropperActive,
     pickBgColorFromHex,
+    cropEditMode,
+    isInitialCrop,
+    openCropEditor,
+    applyCrop,
+    skipOrCancelCrop,
+    clearCrop,
     maskEditMode,
     setMaskEditMode,
     hasOpaqueBg,

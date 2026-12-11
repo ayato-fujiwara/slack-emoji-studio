@@ -73,6 +73,14 @@ export type BgRemoveMode = 'none' | 'flood-corners' | 'color-key';
 export type OutlineMode = 'none' | 'white' | 'black' | 'custom';
 export type EasingMode = 'linear' | 'ease-in-out';
 export type CutoutModel = 'isnet_quint8' | 'isnet_fp16';
+export type CropAspectMode = 'free' | '1:1';
+
+export interface CropRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
 
 export interface CutoutMaskData {
   width: number;
@@ -88,6 +96,7 @@ export interface EditorSettings {
   direction: 'ccw' | 'cw';
   intensity: number;
   easing: EasingMode;
+  cropRect: CropRect | null;
   fitMode: FitMode;
   autoTrim: boolean;
   paddingPx: number;

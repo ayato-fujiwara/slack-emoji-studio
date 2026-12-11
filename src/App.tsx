@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ChangeEvent, type DragEvent } from 'react';
 import { CanvasViewport } from './components/CanvasViewport';
+import { CropEditorCanvas } from './components/CropEditorCanvas';
 import { InspectorDock } from './components/InspectorDock';
 import { MotionPresetDock } from './components/MotionPresetDock';
 import { SpeedMatrixView } from './components/SpeedMatrixView';
@@ -10,6 +11,7 @@ export function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const {
     media,
+    uncroppedBaseCanvas,
     rawBaseCanvas,
     prepared,
     settings,
@@ -20,6 +22,12 @@ export function App() {
     eyedropperActive,
     setEyedropperActive,
     pickBgColorFromHex,
+    cropEditMode,
+    isInitialCrop,
+    openCropEditor,
+    applyCrop,
+    skipOrCancelCrop,
+    clearCrop,
     maskEditMode,
     setMaskEditMode,
     hasOpaqueBg,
@@ -112,7 +120,9 @@ export function App() {
         media={media}
         settings={settings}
         activeTab={activeTab}
+        cropEditMode={cropEditMode}
         onChangeTab={(tab) => {
+          if (cropEditMode) skipOrCancelCrop();
           setMaskEditMode(false);
           setActiveTab(tab);
         }}
@@ -128,7 +138,7 @@ export function App() {
         onDownloadZipPack={downloadStarterZip}
       />
 
-      {!media || !prepared ? (
+      {!media ? (
         <CanvasViewport
           media={null}
           rawBaseCanvas={null}
@@ -148,6 +158,7 @@ export function App() {
           gifResult={null}
           pngResult={null}
           onChangeTheme={setPreviewTheme}
+          onOpenCropEditor={openCropEditor}
           onToggleEyedropper={setEyedropperActive}
           onPickBgColor={pickBgColorFromHex}
           onRunAutoCutout={runAutoCutout}
@@ -163,7 +174,17 @@ export function App() {
           onPickNewFile={openFilePicker}
           onLoadSample={handleLoadDemo}
         />
-      ) : activeTab === 'editor' ? (
+      ) : cropEditMode && uncroppedBaseCanvas ? (
+        <CropEditorCanvas
+          media={media}
+          uncroppedCanvas={uncroppedBaseCanvas}
+          initialCropRect={settings.cropRect}
+          isInitialCrop={isInitialCrop}
+          onApplyCrop={applyCrop}
+          onSkipOrCancel={skipOrCancelCrop}
+          onSelectPdfPage={selectPdfPage}
+        />
+      ) : !prepared ? null : activeTab === 'editor' ? (
         <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
           <MotionPresetDock
             media={media}
@@ -195,6 +216,7 @@ export function App() {
             gifResult={gifResult}
             pngResult={pngResult}
             onChangeTheme={setPreviewTheme}
+            onOpenCropEditor={openCropEditor}
             onToggleEyedropper={setEyedropperActive}
             onPickBgColor={pickBgColorFromHex}
             onRunAutoCutout={runAutoCutout}
@@ -219,6 +241,8 @@ export function App() {
             maskEditMode={maskEditMode}
             cutoutMask={cutoutMask}
             aiCutoutStatus={aiCutoutStatus}
+            onOpenCropEditor={openCropEditor}
+            onClearCrop={clearCrop}
             onToggleEyedropper={setEyedropperActive}
             onRunAutoCutout={runAutoCutout}
             onToggleMaskEdit={() => {

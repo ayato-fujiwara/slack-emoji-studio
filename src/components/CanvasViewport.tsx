@@ -2,6 +2,7 @@ import {
   AlertCircle,
   ChevronLeft,
   ChevronRight,
+  Crop,
   FolderOpen,
   Move,
   Pause,
@@ -55,6 +56,7 @@ interface CanvasViewportProps {
   gifResult: GifExportResult | null;
   pngResult: PngExportResult | null;
   onChangeTheme: (theme: PreviewTheme) => void;
+  onOpenCropEditor: () => void;
   onToggleEyedropper: (active: boolean) => void;
   onPickBgColor: (hex: string) => void;
   onRunAutoCutout: () => void;
@@ -90,6 +92,7 @@ export function CanvasViewport({
   gifResult,
   pngResult,
   onChangeTheme,
+  onOpenCropEditor,
   onToggleEyedropper,
   onPickBgColor,
   onRunAutoCutout,
@@ -444,6 +447,20 @@ export function CanvasViewport({
           >
             <Move className="h-3 w-3" />
             配置
+          </button>
+          <button
+            type="button"
+            onClick={onOpenCropEditor}
+            className="inline-flex h-6 items-center gap-1 rounded-[2px] px-2 font-medium text-[#9CA3AF] transition hover:bg-[#1E2128] hover:text-white"
+          >
+            <Crop className="h-3 w-3" />
+            トリミング
+            {settings.cropRect && (
+              <span
+                title={`トリミング適用中 (${settings.cropRect.width}×${settings.cropRect.height} px)`}
+                className="ml-0.5 h-1.5 w-1.5 rounded-[1px] bg-[#3B82F6]"
+              />
+            )}
           </button>
           <button
             type="button"
