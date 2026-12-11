@@ -65,6 +65,6 @@ export async function loadMediaFile(file: File): Promise<LoadedMedia> {
   return loadRasterOrSvg(file, file.name, baseName, format);
 }
 
-export { createDemoSharkMedia } from './rasterLoader';
+export { loadSampleSharkAi } from './sampleLoader';
 export { compositePsdLayers } from './psdLoader';
 export { hasPdfHeader } from './aiPdfLoader';

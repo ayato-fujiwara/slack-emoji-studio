@@ -1,0 +1,838 @@
+import {
+  ChevronDown,
+  ChevronRight,
+  Eye,
+  EyeOff,
+  FlipHorizontal,
+  FlipVertical,
+  Pipette,
+  RotateCcw,
+} from 'lucide-react';
+import { useState } from 'react';
+import { getAnimationMeta, SPEED_PRESETS } from '../lib/animations/registry';
+import type {
+  EditorSettings,
+  GifExportResult,
+  LoadedMedia,
+} from '../types/emoji';
+
+interface InspectorDockProps {
+  media: LoadedMedia;
+  settings: EditorSettings;
+  gifResult: GifExportResult | null;
+  eyedropperActive: boolean;
+  onToggleEyedropper: (active: boolean) => void;
+  onUpdateSettings: (patch: Partial<EditorSettings>) => void;
+  onTogglePsdLayer: (layerId: string) => void;
+  onHideLikelyPsdBackground: () => void;
+  onSelectPdfPage: (pageIndex: number) => void;
+}
+
+function PropSlider({
+  label,
+  min,
+  max,
+  step,
+  value,
+  unit = '',
+  decimals = 0,
+  onChange,
+}: {
+  label: string;
+  min: number;
+  max: number;
+  step: number;
+  value: number;
+  unit?: string;
+  decimals?: number;
+  onChange: (val: number) => void;
+}) {
+  return (
+    <div className="grid grid-cols-[84px_1fr_54px] items-center gap-2">
+      <span className="truncate text-[11px] text-[#9CA3AF]">{label}</span>
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onChange={(e) => onChange(parseFloat(e.target.value))}
+        className="studio-slider w-full"
+      />
+      <div className="flex h-6 items-center rounded-[2px] border border-[#2A2E37] bg-[#0D0E10] px-1.5 font-mono text-[10px] tabular-nums text-[#E5E7EB]">
+        <input
+          type="number"
+          min={min}
+          max={max}
+          step={step}
+          value={decimals > 0 ? Number(value.toFixed(decimals)) : Math.round(value)}
+          onChange={(e) => {
+            const parsed = parseFloat(e.target.value);
+            if (!Number.isNaN(parsed)) {
+              onChange(Math.max(min, Math.min(max, parsed)));
+            }
+          }}
+          className="w-full bg-transparent text-right focus:outline-none"
+        />
+        {unit && <span className="ml-0.5 text-[#6B7280]">{unit}</span>}
+      </div>
+    </div>
+  );
+}
+
+export function InspectorDock({
+  media,
+  settings,
+  gifResult,
+  eyedropperActive,
+  onToggleEyedropper,
+  onUpdateSettings,
+  onTogglePsdLayer,
+  onHideLikelyPsdBackground,
+  onSelectPdfPage,
+}: InspectorDockProps) {
+  const [colorOpen, setColorOpen] = useState(false);
+  const [encodingOpen, setEncodingOpen] = useState(false);
+
+  const meta = getAnimationMeta(settings.animation);
+
+  return (
+    <aside className="flex w-full shrink-0 flex-col overflow-y-auto border-t border-[#26292E] bg-[#141619] text-[11px] lg:w-[304px] lg:border-t-0 lg:border-l">
+      {/* Section 1: MOTION */}
+      {meta.isAnimated && settings.animation !== 'original' && (
+        <section className="space-y-2.5 border-b border-[#26292E] p-3">
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] font-bold tracking-[0.08em] text-[#9CA3AF] uppercase">
+              モーション · {meta.label}
+            </span>
+            <span className="font-mono text-[10px] tabular-nums text-[#60A5FA]">
+              {settings.durationSec.toFixed(2)}s/周
+            </span>
+          </div>
+
+          <PropSlider
+            label="周期 (秒)"
+            min={0.2}
+            max={4.0}
+            step={0.02}
+            value={settings.durationSec}
+            unit="s"
+            decimals={2}
+            onChange={(val) => onUpdateSettings({ durationSec: val })}
+          />
+
+          <div className="grid grid-cols-6 gap-1">
+            {SPEED_PRESETS.map((sp) => {
+              const active = Math.abs(settings.durationSec - sp.durationSec) < 0.015;
+              return (
+                <button
+                  key={sp.id}
+                  type="button"
+                  title={`${sp.label} (${sp.tag})`}
+                  onClick={() => onUpdateSettings({ durationSec: sp.durationSec })}
+                  className={`h-6 rounded-[2px] border font-mono text-[10px] tabular-nums transition ${
+                    active
+                      ? 'border-[#3B82F6] bg-[#2563EB] text-white'
+                      : 'border-[#2A2E37] bg-[#0D0E10] text-[#9CA3AF] hover:border-[#3D424D] hover:text-white'
+                  }`}
+                >
+                  {sp.durationSec.toFixed(sp.durationSec < 1 ? 2 : 1)}
+                </button>
+              );
+            })}
+          </div>
+
+          {meta.supportsDirection && (
+            <div className="grid grid-cols-[84px_1fr] items-center gap-2">
+              <span className="text-[#9CA3AF]">回転方向</span>
+              <div className="grid grid-cols-2 rounded-[2px] border border-[#26292E] bg-[#0D0E10] p-0.5">
+                <button
+                  type="button"
+                  onClick={() => onUpdateSettings({ direction: 'ccw' })}
+                  className={`h-5 rounded-[2px] text-[10px] font-medium ${
+                    settings.direction === 'ccw'
+                      ? 'bg-[#2563EB] text-white'
+                      : 'text-[#9CA3AF] hover:text-white'
+                  }`}
+                >
+                  ↺ 反時計
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onUpdateSettings({ direction: 'cw' })}
+                  className={`h-5 rounded-[2px] text-[10px] font-medium ${
+                    settings.direction === 'cw'
+                      ? 'bg-[#2563EB] text-white'
+                      : 'text-[#9CA3AF] hover:text-white'
+                  }`}
+                >
+                  ↻ 時計
+                </button>
+              </div>
+            </div>
+          )}
+
+          {meta.supportsIntensity && (
+            <PropSlider
+              label="動きの強さ"
+              min={20}
+              max={180}
+              step={5}
+              value={settings.intensity}
+              unit="%"
+              onChange={(val) => onUpdateSettings({ intensity: val })}
+            />
+          )}
+
+          {settings.animation === 'spin' && (
+            <div className="grid grid-cols-[84px_1fr] items-center gap-2">
+              <span className="text-[#9CA3AF]">補間</span>
+              <div className="grid grid-cols-2 rounded-[2px] border border-[#26292E] bg-[#0D0E10] p-0.5">
+                <button
+                  type="button"
+                  onClick={() => onUpdateSettings({ easing: 'linear' })}
+                  className={`h-5 rounded-[2px] text-[10px] font-medium ${
+                    settings.easing === 'linear'
+                      ? 'bg-[#23272F] text-white'
+                      : 'text-[#9CA3AF]'
+                  }`}
+                >
+                  一定速度
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onUpdateSettings({ easing: 'ease-in-out' })}
+                  className={`h-5 rounded-[2px] text-[10px] font-medium ${
+                    settings.easing === 'ease-in-out'
+                      ? 'bg-[#23272F] text-white'
+                      : 'text-[#9CA3AF]'
+                  }`}
+                >
+                  イーズ
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Format-specific Source Controls (.ai/.pdf pages, .psd layers, .gif frame) */}
+      {media.pageCount && media.pageCount > 1 && (
+        <section className="space-y-2 border-b border-[#26292E] p-3">
+          <span className="text-[10px] font-bold tracking-[0.08em] text-[#9CA3AF] uppercase">
+            アートボード ({media.pageCount})
+          </span>
+          <div className="flex flex-wrap gap-1">
+            {Array.from({ length: media.pageCount }, (_, i) => (
+              <button
+                key={i}
+                type="button"
+                onClick={() => onSelectPdfPage(i)}
+                className={`h-6 rounded-[2px] border px-2 font-mono text-[10px] ${
+                  (media.currentPage ?? 0) === i
+                    ? 'border-[#3B82F6] bg-[#2563EB] text-white'
+                    : 'border-[#2A2E37] bg-[#0D0E10] text-[#9CA3AF]'
+                }`}
+              >
+                P.{i + 1}
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {media.format === 'psd' && media.psdLayers && media.psdLayers.length > 0 && (
+        <section className="space-y-2 border-b border-[#26292E] p-3">
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] font-bold tracking-[0.08em] text-[#9CA3AF] uppercase">
+              PSDレイヤー ({media.psdLayers.length})
+            </span>
+            {media.psdLayers.some((l) => l.isLikelyBackground && l.visible) && (
+              <button
+                type="button"
+                onClick={onHideLikelyPsdBackground}
+                className="rounded-[2px] bg-[#2563EB] px-1.5 py-0.5 text-[10px] font-semibold text-white hover:bg-[#3B82F6]"
+              >
+                背景を隠す
+              </button>
+            )}
+          </div>
+          <div className="max-h-28 space-y-1 overflow-y-auto">
+            {[...media.psdLayers].reverse().map((layer) => (
+              <button
+                key={layer.id}
+                type="button"
+                onClick={() => onTogglePsdLayer(layer.id)}
+                className="flex h-6 w-full items-center justify-between rounded-[2px] border border-[#26292E] bg-[#0D0E10] px-2 text-left text-[11px] hover:border-[#3D424D]"
+              >
+                <span className="truncate text-[#D1D5DB]">{layer.name}</span>
+                {layer.visible ? (
+                  <Eye className="h-3 w-3 shrink-0 text-[#60A5FA]" />
+                ) : (
+                  <EyeOff className="h-3 w-3 shrink-0 text-[#6B7280]" />
+                )}
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {media.format === 'gif' && media.frames && media.frames.length > 1 && (
+        <section className="space-y-2 border-b border-[#26292E] p-3">
+          <span className="text-[10px] font-bold tracking-[0.08em] text-[#9CA3AF] uppercase">
+            切り出し元フレーム
+          </span>
+          <PropSlider
+            label="フレーム"
+            min={0}
+            max={media.frames.length - 1}
+            step={1}
+            value={settings.selectedGifFrameIndex}
+            onChange={(val) =>
+              onUpdateSettings({ selectedGifFrameIndex: Math.round(val) })
+            }
+          />
+        </section>
+      )}
+
+      {/* Section 2: TRANSFORM & FIT */}
+      <section className="space-y-2.5 border-b border-[#26292E] p-3">
+        <div className="flex items-center justify-between">
+          <span className="text-[10px] font-bold tracking-[0.08em] text-[#9CA3AF] uppercase">
+            配置・トリミング
+          </span>
+          <button
+            type="button"
+            onClick={() =>
+              onUpdateSettings({
+                fitMode: 'auto-mec',
+                autoTrim: true,
+                paddingPx: 4,
+                scale: 1.0,
+                offsetX: 0,
+                offsetY: 0,
+                baseRotationDeg: 0,
+                flipH: false,
+                flipV: false,
+              })
+            }
+            className="inline-flex items-center gap-1 text-[10px] font-medium text-[#60A5FA] hover:text-[#93C5FD]"
+          >
+            <RotateCcw className="h-3 w-3" />
+            リセット
+          </button>
+        </div>
+
+        <div className="grid grid-cols-[84px_1fr] items-center gap-2">
+          <span className="text-[#9CA3AF]">フィット</span>
+          <div className="grid grid-cols-2 rounded-[2px] border border-[#26292E] bg-[#0D0E10] p-0.5">
+            <button
+              type="button"
+              onClick={() => onUpdateSettings({ fitMode: 'auto-mec' })}
+              className={`h-5 rounded-[2px] text-[10px] font-medium ${
+                settings.fitMode === 'auto-mec'
+                  ? 'bg-[#23272F] text-white'
+                  : 'text-[#9CA3AF]'
+              }`}
+            >
+              見切れ防止
+            </button>
+            <button
+              type="button"
+              onClick={() => onUpdateSettings({ fitMode: 'bbox' })}
+              className={`h-5 rounded-[2px] text-[10px] font-medium ${
+                settings.fitMode === 'bbox'
+                  ? 'bg-[#23272F] text-white'
+                  : 'text-[#9CA3AF]'
+              }`}
+            >
+              最大サイズ
+            </button>
+          </div>
+        </div>
+
+        <label className="flex cursor-pointer items-center gap-2 text-[#D1D5DB]">
+          <input
+            type="checkbox"
+            checked={settings.autoTrim}
+            onChange={(e) => onUpdateSettings({ autoTrim: e.target.checked })}
+            className="accent-[#2563EB]"
+          />
+          <span>透明余白を自動トリミング</span>
+        </label>
+
+        <PropSlider
+          label="スケール"
+          min={40}
+          max={200}
+          step={2}
+          value={Math.round(settings.scale * 100)}
+          unit="%"
+          onChange={(val) => onUpdateSettings({ scale: val / 100 })}
+        />
+
+        <PropSlider
+          label="余白"
+          min={0}
+          max={24}
+          step={1}
+          value={settings.paddingPx}
+          unit="px"
+          onChange={(val) => onUpdateSettings({ paddingPx: val })}
+        />
+
+        <div className="grid grid-cols-[84px_1fr_1fr] items-center gap-2">
+          <span className="text-[#9CA3AF]">位置 X / Y</span>
+          <div className="flex h-6 items-center rounded-[2px] border border-[#2A2E37] bg-[#0D0E10] px-1.5 font-mono text-[10px] tabular-nums">
+            <span className="mr-1 text-[#6B7280]">X</span>
+            <input
+              type="number"
+              min={-48}
+              max={48}
+              value={settings.offsetX}
+              onChange={(e) =>
+                onUpdateSettings({
+                  offsetX: Math.max(
+                    -48,
+                    Math.min(48, parseInt(e.target.value || '0', 10) || 0),
+                  ),
+                })
+              }
+              className="w-full bg-transparent text-right text-[#E5E7EB] focus:outline-none"
+            />
+          </div>
+          <div className="flex h-6 items-center rounded-[2px] border border-[#2A2E37] bg-[#0D0E10] px-1.5 font-mono text-[10px] tabular-nums">
+            <span className="mr-1 text-[#6B7280]">Y</span>
+            <input
+              type="number"
+              min={-48}
+              max={48}
+              value={settings.offsetY}
+              onChange={(e) =>
+                onUpdateSettings({
+                  offsetY: Math.max(
+                    -48,
+                    Math.min(48, parseInt(e.target.value || '0', 10) || 0),
+                  ),
+                })
+              }
+              className="w-full bg-transparent text-right text-[#E5E7EB] focus:outline-none"
+            />
+          </div>
+        </div>
+
+        <PropSlider
+          label="基準角度"
+          min={-180}
+          max={180}
+          step={5}
+          value={settings.baseRotationDeg}
+          unit="°"
+          onChange={(val) => onUpdateSettings({ baseRotationDeg: val })}
+        />
+
+        <div className="grid grid-cols-[84px_1fr_1fr] items-center gap-2">
+          <span className="text-[#9CA3AF]">反転</span>
+          <button
+            type="button"
+            onClick={() => onUpdateSettings({ flipH: !settings.flipH })}
+            className={`inline-flex h-6 items-center justify-center gap-1 rounded-[2px] border text-[10px] font-medium ${
+              settings.flipH
+                ? 'border-[#3B82F6] bg-[#1B2B47] text-white'
+                : 'border-[#2A2E37] bg-[#0D0E10] text-[#9CA3AF] hover:text-white'
+            }`}
+          >
+            <FlipHorizontal className="h-3 w-3" />
+            左右
+          </button>
+          <button
+            type="button"
+            onClick={() => onUpdateSettings({ flipV: !settings.flipV })}
+            className={`inline-flex h-6 items-center justify-center gap-1 rounded-[2px] border text-[10px] font-medium ${
+              settings.flipV
+                ? 'border-[#3B82F6] bg-[#1B2B47] text-white'
+                : 'border-[#2A2E37] bg-[#0D0E10] text-[#9CA3AF] hover:text-white'
+            }`}
+          >
+            <FlipVertical className="h-3 w-3" />
+            上下
+          </button>
+        </div>
+      </section>
+
+      {/* Section 3: MATTE & STROKE */}
+      <section className="space-y-2.5 border-b border-[#26292E] p-3">
+        <span className="text-[10px] font-bold tracking-[0.08em] text-[#9CA3AF] uppercase">
+          背景透過・フチドリ
+        </span>
+
+        <div className="grid grid-cols-[84px_1fr] items-center gap-2">
+          <span className="text-[#9CA3AF]">背景透過</span>
+          <div className="grid grid-cols-3 rounded-[2px] border border-[#26292E] bg-[#0D0E10] p-0.5">
+            {(
+              [
+                { id: 'none', label: 'オフ' },
+                { id: 'flood-corners', label: '外周' },
+                { id: 'color-key', label: '色指定' },
+              ] as const
+            ).map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => onUpdateSettings({ bgRemoveMode: m.id })}
+                className={`h-5 rounded-[2px] text-[10px] font-medium ${
+                  settings.bgRemoveMode === m.id
+                    ? 'bg-[#2563EB] text-white'
+                    : 'text-[#9CA3AF] hover:text-white'
+                }`}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {settings.bgRemoveMode !== 'none' && (
+          <div className="space-y-2 pt-0.5">
+            <div className="grid grid-cols-[84px_1fr] items-center gap-2">
+              <span className="text-[#9CA3AF]">対象色</span>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="color"
+                  value={settings.bgColorHex}
+                  onChange={(e) =>
+                    onUpdateSettings({ bgColorHex: e.target.value })
+                  }
+                  className="h-6 w-8 cursor-pointer rounded-[2px] border border-[#2A2E37] bg-[#0D0E10]"
+                />
+                <span className="font-mono text-[10px] text-[#D1D5DB]">
+                  {settings.bgColorHex.toUpperCase()}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onToggleEyedropper(!eyedropperActive)}
+                  className={`ml-auto inline-flex h-6 items-center gap-1 rounded-[2px] border px-2 text-[10px] font-medium ${
+                    eyedropperActive
+                      ? 'border-[#3B82F6] bg-[#2563EB] text-white'
+                      : 'border-[#2A2E37] bg-[#0D0E10] text-[#D1D5DB] hover:border-[#3D424D]'
+                  }`}
+                >
+                  <Pipette className="h-3 w-3" />
+                  抽出
+                </button>
+              </div>
+            </div>
+
+            <PropSlider
+              label="許容値"
+              min={1}
+              max={60}
+              step={1}
+              value={settings.bgTolerance}
+              unit="%"
+              onChange={(val) => onUpdateSettings({ bgTolerance: val })}
+            />
+
+            <label className="flex cursor-pointer items-center gap-2 text-[#D1D5DB]">
+              <input
+                type="checkbox"
+                checked={settings.bgEdgeCleanup}
+                onChange={(e) =>
+                  onUpdateSettings({ bgEdgeCleanup: e.target.checked })
+                }
+                className="accent-[#2563EB]"
+              />
+              <span>輪郭のフチ残りを軽減</span>
+            </label>
+          </div>
+        )}
+
+        <div className="grid grid-cols-[84px_1fr] items-center gap-2 pt-1">
+          <span className="text-[#9CA3AF]">フチドリ</span>
+          <div className="grid grid-cols-4 rounded-[2px] border border-[#26292E] bg-[#0D0E10] p-0.5">
+            {(
+              [
+                { id: 'none', label: 'なし' },
+                { id: 'white', label: '白' },
+                { id: 'black', label: '黒' },
+                { id: 'custom', label: '自由' },
+              ] as const
+            ).map((o) => (
+              <button
+                key={o.id}
+                type="button"
+                onClick={() => onUpdateSettings({ outlineMode: o.id })}
+                className={`h-5 rounded-[2px] text-[10px] font-medium ${
+                  settings.outlineMode === o.id
+                    ? 'bg-[#23272F] text-white'
+                    : 'text-[#9CA3AF] hover:text-white'
+                }`}
+              >
+                {o.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {settings.outlineMode !== 'none' && (
+          <div className="space-y-2">
+            {settings.outlineMode === 'custom' && (
+              <div className="grid grid-cols-[84px_1fr] items-center gap-2">
+                <span className="text-[#9CA3AF]">フチ色</span>
+                <input
+                  type="color"
+                  value={settings.outlineColor}
+                  onChange={(e) =>
+                    onUpdateSettings({ outlineColor: e.target.value })
+                  }
+                  className="h-6 w-10 cursor-pointer rounded-[2px] border border-[#2A2E37] bg-[#0D0E10]"
+                />
+              </div>
+            )}
+            <PropSlider
+              label="フチの太さ"
+              min={1}
+              max={8}
+              step={0.5}
+              value={settings.outlineWidth}
+              unit="px"
+              decimals={1}
+              onChange={(val) => onUpdateSettings({ outlineWidth: val })}
+            />
+          </div>
+        )}
+      </section>
+
+      {/* Section 4: COLOR ADJUSTMENTS (Collapsible) */}
+      <section className="border-b border-[#26292E]">
+        <button
+          type="button"
+          onClick={() => setColorOpen((v) => !v)}
+          className="flex h-8 w-full items-center justify-between px-3 text-left hover:bg-[#191C21]"
+        >
+          <span className="flex items-center gap-1 text-[10px] font-bold tracking-[0.08em] text-[#9CA3AF] uppercase">
+            {colorOpen ? (
+              <ChevronDown className="h-3 w-3" />
+            ) : (
+              <ChevronRight className="h-3 w-3" />
+            )}
+            色調補正
+          </span>
+          {(settings.brightness !== 100 ||
+            settings.contrast !== 100 ||
+            settings.saturation !== 100 ||
+            settings.hueShift !== 0) && (
+            <span className="font-mono text-[10px] text-[#60A5FA]">調整あり</span>
+          )}
+        </button>
+
+        {colorOpen && (
+          <div className="space-y-2 px-3 pb-3">
+            <PropSlider
+              label="明度"
+              min={50}
+              max={160}
+              step={5}
+              value={settings.brightness}
+              unit="%"
+              onChange={(val) => onUpdateSettings({ brightness: val })}
+            />
+            <PropSlider
+              label="コントラスト"
+              min={50}
+              max={160}
+              step={5}
+              value={settings.contrast}
+              unit="%"
+              onChange={(val) => onUpdateSettings({ contrast: val })}
+            />
+            <PropSlider
+              label="彩度"
+              min={0}
+              max={200}
+              step={5}
+              value={settings.saturation}
+              unit="%"
+              onChange={(val) => onUpdateSettings({ saturation: val })}
+            />
+            <PropSlider
+              label="色相"
+              min={-180}
+              max={180}
+              step={5}
+              value={settings.hueShift}
+              unit="°"
+              onChange={(val) => onUpdateSettings({ hueShift: val })}
+            />
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateSettings({
+                  brightness: 100,
+                  contrast: 100,
+                  saturation: 100,
+                  hueShift: 0,
+                })
+              }
+              className="text-[10px] font-medium text-[#60A5FA] hover:underline"
+            >
+              色調をリセット
+            </button>
+          </div>
+        )}
+      </section>
+
+      {/* Section 5: ENCODING & SLACK DIAGNOSTICS (Collapsible) */}
+      <section>
+        <button
+          type="button"
+          onClick={() => setEncodingOpen((v) => !v)}
+          className="flex h-8 w-full items-center justify-between px-3 text-left hover:bg-[#191C21]"
+        >
+          <span className="flex items-center gap-1 text-[10px] font-bold tracking-[0.08em] text-[#9CA3AF] uppercase">
+            {encodingOpen ? (
+              <ChevronDown className="h-3 w-3" />
+            ) : (
+              <ChevronRight className="h-3 w-3" />
+            )}
+            GIFエンコード設定
+          </span>
+          <span className="font-mono text-[10px] text-[#6B7280]">
+            {settings.autoOptimize128KB ? '自動128KB' : '手動'} · {settings.maxColors}色
+          </span>
+        </button>
+
+        {encodingOpen && (
+          <div className="space-y-2.5 px-3 pb-4">
+            <label className="flex cursor-pointer items-center gap-2 text-[#D1D5DB]">
+              <input
+                type="checkbox"
+                checked={settings.autoOptimize128KB}
+                onChange={(e) =>
+                  onUpdateSettings({ autoOptimize128KB: e.target.checked })
+                }
+                className="accent-[#2563EB]"
+              />
+              <span>128KB未満に自動最適化</span>
+            </label>
+
+            <label className="flex cursor-pointer items-center gap-2 text-[#D1D5DB]">
+              <input
+                type="checkbox"
+                checked={settings.supersample}
+                onChange={(e) =>
+                  onUpdateSettings({ supersample: e.target.checked })
+                }
+                className="accent-[#2563EB]"
+              />
+              <span>4×スーパーサンプリング</span>
+            </label>
+
+            <label className="flex cursor-pointer items-center gap-2 text-[#D1D5DB]">
+              <input
+                type="checkbox"
+                checked={settings.dither}
+                onChange={(e) => onUpdateSettings({ dither: e.target.checked })}
+                className="accent-[#2563EB]"
+              />
+              <span>ディザリング</span>
+            </label>
+
+            <div className="grid grid-cols-[84px_1fr] items-center gap-2">
+              <span className="text-[#9CA3AF]">フレーム数</span>
+              <div className="grid grid-cols-2 rounded-[2px] border border-[#26292E] bg-[#0D0E10] p-0.5">
+                <button
+                  type="button"
+                  onClick={() => onUpdateSettings({ frameCountMode: 'auto' })}
+                  className={`h-5 rounded-[2px] text-[10px] ${
+                    settings.frameCountMode === 'auto'
+                      ? 'bg-[#23272F] text-white'
+                      : 'text-[#9CA3AF]'
+                  }`}
+                >
+                  自動
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onUpdateSettings({ frameCountMode: 'manual' })}
+                  className={`h-5 rounded-[2px] text-[10px] ${
+                    settings.frameCountMode === 'manual'
+                      ? 'bg-[#23272F] text-white'
+                      : 'text-[#9CA3AF]'
+                  }`}
+                >
+                  手動
+                </button>
+              </div>
+            </div>
+
+            {settings.frameCountMode === 'manual' && (
+              <PropSlider
+                label="枚数"
+                min={6}
+                max={60}
+                step={1}
+                value={settings.manualFrames}
+                unit="f"
+                onChange={(val) =>
+                  onUpdateSettings({ manualFrames: Math.round(val) })
+                }
+              />
+            )}
+
+            <div className="grid grid-cols-[84px_1fr] items-center gap-2">
+              <span className="text-[#9CA3AF]">最大色数</span>
+              <div className="grid grid-cols-5 gap-1">
+                {[16, 32, 64, 128, 256].map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    onClick={() => onUpdateSettings({ maxColors: c })}
+                    className={`h-6 rounded-[2px] border font-mono text-[10px] ${
+                      settings.maxColors === c
+                        ? 'border-[#3B82F6] bg-[#2563EB] text-white'
+                        : 'border-[#2A2E37] bg-[#0D0E10] text-[#9CA3AF]'
+                    }`}
+                  >
+                    {c}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <PropSlider
+              label="透過閾値"
+              min={20}
+              max={235}
+              step={5}
+              value={settings.alphaThreshold}
+              onChange={(val) => onUpdateSettings({ alphaThreshold: val })}
+            />
+
+            {gifResult && (
+              <div className="border border-[#26292E] bg-[#0D0E10] p-2 font-mono text-[10px] text-[#9CA3AF]">
+                <div>
+                  {gifResult.verification.width}×{gifResult.verification.height} ·{' '}
+                  {gifResult.frameCount}f × {gifResult.delayMs}ms ·{' '}
+                  {gifResult.colorCount}色
+                </div>
+                <div>
+                  disposal=
+                  {gifResult.verification.disposals.every((d) => d === 2)
+                    ? '2 (OK)'
+                    : 'mixed'}{' '}
+                  · loop={gifResult.verification.loopCount === 0 ? '∞' : 'finite'}
+                </div>
+                {gifResult.optimizationNote && (
+                  <div className="mt-1 text-[#60A5FA]">
+                    {gifResult.optimizationNote}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+    </aside>
+  );
+}

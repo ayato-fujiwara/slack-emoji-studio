@@ -20,17 +20,17 @@ export interface AnimationPresetMeta {
 
 export const ANIMATION_CATEGORIES: { id: AnimationCategory; label: string }[] = [
   { id: 'static', label: '静止画' },
-  { id: 'rotation', label: '回転・ダンス' },
-  { id: 'reaction', label: '定番リアクション' },
-  { id: 'emotion', label: '感情・ネタ' },
-  { id: 'effect', label: 'お祝い・エフェクト' },
+  { id: 'rotation', label: '回転' },
+  { id: 'reaction', label: 'リアクション' },
+  { id: 'emotion', label: 'モーション' },
+  { id: 'effect', label: 'エフェクト' },
 ];
 
 export const ANIMATION_PRESETS: AnimationPresetMeta[] = [
   {
     id: 'static',
-    label: '静止画 (PNG)',
-    shortDesc: '高精細・滑らか透過PNG',
+    label: '静止画',
+    shortDesc: 'PNG 透過',
     category: 'static',
     defaultDurationSec: 1.0,
     supportsDirection: false,
@@ -42,8 +42,8 @@ export const ANIMATION_PRESETS: AnimationPresetMeta[] = [
   },
   {
     id: 'spin',
-    label: 'ぐるぐる回転',
-    shortDesc: '最小外接円中心で360°回転',
+    label: '回転',
+    shortDesc: '360°回転',
     category: 'rotation',
     defaultDurationSec: 1.0,
     supportsDirection: true,
@@ -55,8 +55,8 @@ export const ANIMATION_PRESETS: AnimationPresetMeta[] = [
   },
   {
     id: 'wobble',
-    label: 'パタパタダンス',
-    shortDesc: '左右にリズミカルに首振り',
+    label: 'スイング',
+    shortDesc: '左右首振り',
     category: 'rotation',
     defaultDurationSec: 0.9,
     supportsDirection: true,
@@ -68,8 +68,8 @@ export const ANIMATION_PRESETS: AnimationPresetMeta[] = [
   },
   {
     id: 'flip3d',
-    label: '3Dフリップ',
-    shortDesc: 'コインのように横回転',
+    label: '3D反転',
+    shortDesc: '横回転',
     category: 'rotation',
     defaultDurationSec: 1.1,
     supportsDirection: true,
@@ -81,8 +81,8 @@ export const ANIMATION_PRESETS: AnimationPresetMeta[] = [
   },
   {
     id: 'orbit',
-    label: '円軌道公転',
-    shortDesc: '円を描くように回る動き',
+    label: 'オービット',
+    shortDesc: '円軌道',
     category: 'rotation',
     defaultDurationSec: 1.0,
     supportsDirection: true,
@@ -94,8 +94,8 @@ export const ANIMATION_PRESETS: AnimationPresetMeta[] = [
   },
   {
     id: 'float',
-    label: 'ぷかぷか浮遊',
-    shortDesc: '上下にゆったり揺れる',
+    label: 'フロート',
+    shortDesc: '上下浮遊',
     category: 'reaction',
     defaultDurationSec: 1.8,
     supportsDirection: false,
@@ -107,8 +107,8 @@ export const ANIMATION_PRESETS: AnimationPresetMeta[] = [
   },
   {
     id: 'bounce',
-    label: 'ぴょんぴょん',
-    shortDesc: '着地で潰れて弾むジャンプ',
+    label: 'バウンス',
+    shortDesc: '弾む動き',
     category: 'reaction',
     defaultDurationSec: 0.8,
     supportsDirection: false,
@@ -121,7 +121,7 @@ export const ANIMATION_PRESETS: AnimationPresetMeta[] = [
   {
     id: 'nod',
     label: 'うなずき',
-    shortDesc: '「了解！」に合うコクリ動き',
+    shortDesc: '縦うなずき',
     category: 'reaction',
     defaultDurationSec: 0.7,
     supportsDirection: false,
@@ -133,8 +133,8 @@ export const ANIMATION_PRESETS: AnimationPresetMeta[] = [
   },
   {
     id: 'heartbeat',
-    label: 'どきどき鼓動',
-    shortDesc: 'トクトクッと脈打つ拡大縮小',
+    label: 'パルス',
+    shortDesc: '脈動',
     category: 'reaction',
     defaultDurationSec: 0.9,
     supportsDirection: false,
@@ -146,8 +146,8 @@ export const ANIMATION_PRESETS: AnimationPresetMeta[] = [
   },
   {
     id: 'shake',
-    label: 'ぶるぶる震え',
-    shortDesc: '焦り・限界・感動の小刻み振動',
+    label: 'シェイク',
+    shortDesc: '小刻み振動',
     category: 'emotion',
     defaultDurationSec: 0.4,
     supportsDirection: false,
@@ -159,8 +159,8 @@ export const ANIMATION_PRESETS: AnimationPresetMeta[] = [
   },
   {
     id: 'zoom',
-    label: '迫り来るズーム',
-    shortDesc: '奥から手前にグッと拡大',
+    label: 'ズーム',
+    shortDesc: '拡大縮小',
     category: 'emotion',
     defaultDurationSec: 1.0,
     supportsDirection: false,
@@ -173,7 +173,7 @@ export const ANIMATION_PRESETS: AnimationPresetMeta[] = [
   {
     id: 'glitch',
     label: 'グリッチ',
-    shortDesc: 'デジタルなズレ＆RGB乱れ',
+    shortDesc: 'RGBズレ',
     category: 'emotion',
     defaultDurationSec: 0.6,
     supportsDirection: false,
@@ -185,8 +185,8 @@ export const ANIMATION_PRESETS: AnimationPresetMeta[] = [
   },
   {
     id: 'peek',
-    label: 'ひょっこり',
-    shortDesc: '下からひょこっと顔を出す',
+    label: 'ピーク',
+    shortDesc: '下から登場',
     category: 'emotion',
     defaultDurationSec: 1.4,
     supportsDirection: false,
@@ -198,8 +198,8 @@ export const ANIMATION_PRESETS: AnimationPresetMeta[] = [
   },
   {
     id: 'party',
-    label: 'Partyモード',
-    shortDesc: '虹色変化＋ノリノリダンス',
+    label: 'パーティ',
+    shortDesc: '虹色＋揺れ',
     category: 'effect',
     defaultDurationSec: 0.6,
     supportsDirection: true,
@@ -212,7 +212,7 @@ export const ANIMATION_PRESETS: AnimationPresetMeta[] = [
   {
     id: 'rainbow',
     label: 'レインボー',
-    shortDesc: '位置そのまま虹色に輝く',
+    shortDesc: '虹色変化',
     category: 'effect',
     defaultDurationSec: 1.2,
     supportsDirection: false,
@@ -224,8 +224,8 @@ export const ANIMATION_PRESETS: AnimationPresetMeta[] = [
   },
   {
     id: 'sparkle',
-    label: 'キラキラ星',
-    shortDesc: '周囲で星がきらめく祝福感',
+    label: 'スパークル',
+    shortDesc: '星エフェクト',
     category: 'effect',
     defaultDurationSec: 1.2,
     supportsDirection: false,
@@ -237,8 +237,8 @@ export const ANIMATION_PRESETS: AnimationPresetMeta[] = [
   },
   {
     id: 'original',
-    label: '元GIF保持',
-    shortDesc: '読み込んだGIFフレームをそのまま最適化',
+    label: '元GIF',
+    shortDesc: '元フレーム保持',
     category: 'source',
     defaultDurationSec: 1.0,
     supportsDirection: false,

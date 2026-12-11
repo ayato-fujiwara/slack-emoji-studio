@@ -1,10 +1,9 @@
 import { useEffect, useRef, type ChangeEvent, type DragEvent } from 'react';
-import { CompareGallery } from './components/CompareGallery';
-import { ControlsPanel } from './components/ControlsPanel';
-import { DropZone } from './components/DropZone';
-import { ExportBar } from './components/ExportBar';
-import { Header } from './components/Header';
-import { PreviewStage } from './components/PreviewStage';
+import { CanvasViewport } from './components/CanvasViewport';
+import { InspectorDock } from './components/InspectorDock';
+import { MotionPresetDock } from './components/MotionPresetDock';
+import { SpeedMatrixView } from './components/SpeedMatrixView';
+import { TopBar } from './components/TopBar';
 import { useEmojiStudio } from './hooks/useEmojiStudio';
 
 export function App() {
@@ -17,6 +16,9 @@ export function App() {
     setActiveTab,
     previewTheme,
     setPreviewTheme,
+    eyedropperActive,
+    setEyedropperActive,
+    pickBgColorFromHex,
     loadingFile,
     loadError,
     gifResult,
@@ -74,7 +76,7 @@ export function App() {
 
   return (
     <div
-      className="min-h-screen bg-[#F6F7F9] text-slate-900"
+      className="flex min-h-screen flex-col bg-[#0D0E10] text-[#E5E7EB] lg:h-screen lg:overflow-hidden"
       onDragOver={(e) => {
         if (media) e.preventDefault();
       }}
@@ -89,86 +91,98 @@ export function App() {
         aria-label="画像ファイルアップロード"
       />
 
-      <Header
+      <TopBar
         media={media}
+        settings={settings}
         activeTab={activeTab}
         onChangeTab={setActiveTab}
         onPickNewFile={openFilePicker}
-        onLoadDemo={handleLoadDemo}
+        onLoadSample={handleLoadDemo}
+        onUpdateSettings={updateSettings}
+        gifResult={gifResult}
+        pngResult={pngResult}
+        isEncoding={isEncoding}
+        isExportingZip={isExportingZip}
+        onDownloadPrimary={downloadPrimary}
+        onDownloadPng={downloadStaticPng}
+        onDownloadZipPack={downloadStarterZip}
       />
 
       {!media || !prepared ? (
-        <DropZone
+        <CanvasViewport
+          media={null}
+          prepared={null}
+          settings={settings}
+          previewTheme={previewTheme}
+          eyedropperActive={false}
+          loadingFile={loadingFile}
+          loadError={loadError}
+          gifResult={null}
+          pngResult={null}
+          onChangeTheme={setPreviewTheme}
+          onToggleEyedropper={setEyedropperActive}
+          onPickBgColor={pickBgColorFromHex}
+          onUpdateSettings={updateSettings}
           onFileSelected={handleLoadFile}
-          onPickClick={openFilePicker}
-          onLoadDemo={handleLoadDemo}
-          loading={loadingFile}
-          error={loadError}
+          onPickNewFile={openFilePicker}
+          onLoadSample={handleLoadDemo}
         />
       ) : activeTab === 'editor' ? (
-        <main className="mx-auto max-w-7xl space-y-5 px-4 py-6 sm:px-6">
-          {loadError && (
-            <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">
-              {loadError}
-            </div>
-          )}
-
-          <div className="grid gap-6 lg:grid-cols-12 lg:items-start">
-            <div className="lg:col-span-5">
-              <PreviewStage
-                media={media}
-                prepared={prepared}
-                settings={settings}
-                previewTheme={previewTheme}
-                onChangeTheme={setPreviewTheme}
-                gifResult={gifResult}
-                pngResult={pngResult}
-              />
-            </div>
-
-            <div className="lg:col-span-7">
-              <ControlsPanel
-                media={media}
-                settings={settings}
-                gifResult={gifResult}
-                onUpdateSettings={updateSettings}
-                onSelectAnimation={selectAnimation}
-                onTogglePsdLayer={togglePsdLayer}
-                onHideLikelyPsdBackground={hideLikelyPsdBackground}
-                onSelectPdfPage={selectPdfPage}
-              />
-            </div>
-          </div>
-
-          <ExportBar
+        <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
+          <MotionPresetDock
+            media={media}
+            prepared={prepared}
             settings={settings}
-            onUpdateSettings={updateSettings}
+            previewTheme={previewTheme}
+            onSelectAnimation={selectAnimation}
+          />
+
+          <CanvasViewport
+            media={media}
+            prepared={prepared}
+            settings={settings}
+            previewTheme={previewTheme}
+            eyedropperActive={eyedropperActive}
+            loadingFile={loadingFile}
+            loadError={loadError}
             gifResult={gifResult}
             pngResult={pngResult}
-            isEncoding={isEncoding}
-            isExportingZip={isExportingZip}
-            onDownloadPrimary={downloadPrimary}
-            onDownloadPng={downloadStaticPng}
-            onDownloadZipPack={downloadStarterZip}
+            onChangeTheme={setPreviewTheme}
+            onToggleEyedropper={setEyedropperActive}
+            onPickBgColor={pickBgColorFromHex}
+            onUpdateSettings={updateSettings}
+            onFileSelected={handleLoadFile}
+            onPickNewFile={openFilePicker}
+            onLoadSample={handleLoadDemo}
           />
-        </main>
+
+          <InspectorDock
+            media={media}
+            settings={settings}
+            gifResult={gifResult}
+            eyedropperActive={eyedropperActive}
+            onToggleEyedropper={setEyedropperActive}
+            onUpdateSettings={updateSettings}
+            onTogglePsdLayer={togglePsdLayer}
+            onHideLikelyPsdBackground={hideLikelyPsdBackground}
+            onSelectPdfPage={selectPdfPage}
+          />
+        </div>
       ) : (
-        <CompareGallery
-          mode={activeTab}
+        <SpeedMatrixView
           media={media}
           prepared={prepared}
           settings={settings}
           previewTheme={previewTheme}
           onChangeTheme={setPreviewTheme}
           onPickSpeed={(dur) => {
-            if (settings.animation === 'static' || settings.animation === 'original') {
+            if (
+              settings.animation === 'static' ||
+              settings.animation === 'original'
+            ) {
               selectAnimation('spin');
             }
             updateSettings({ durationSec: dur });
-            setActiveTab('editor');
-          }}
-          onPickAnimation={(anim) => {
-            selectAnimation(anim);
             setActiveTab('editor');
           }}
         />

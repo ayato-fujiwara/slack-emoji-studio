@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { initializeCanvas, readPsd, writePsdUint8Array } from 'ag-psd';
 import { GifReader } from 'omggif';
 import { describe, expect, it } from 'vitest';
@@ -85,5 +86,12 @@ describe('media format loaders & parsers', () => {
       'shark_footage',
     );
     expect(sanitizeEmojiName('サメだけ.png')).toBe('custom_emoji');
+  });
+
+  it('bundles valid PDF-compatible shark.ai sample in public/samples/shark.ai', () => {
+    const sampleUrl = new URL('../../public/samples/shark.ai', import.meta.url);
+    const bytes = readFileSync(sampleUrl);
+    expect(bytes.length).toBeGreaterThan(100_000);
+    expect(hasPdfHeader(new Uint8Array(bytes))).toBe(true);
   });
 });

@@ -110,7 +110,7 @@ export interface EditorSettings {
 }
 
 export type PreviewTheme = 'light' | 'dark' | 'split' | 'checker';
-export type StudioTab = 'editor' | 'speed-compare' | 'all-animations';
+export type StudioTab = 'editor' | 'speed-compare';
 
 export interface GifBinaryVerification {
   valid: boolean;

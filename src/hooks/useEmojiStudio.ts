@@ -7,7 +7,7 @@ import {
 import { exportAnimatedGif } from '../lib/export/gifEncoder';
 import { exportStaticPng } from '../lib/export/pngExporter';
 import { createZipBlob, triggerDownload } from '../lib/export/zipExporter';
-import { createDemoSharkMedia, loadMediaFile } from '../lib/loaders';
+import { loadMediaFile, loadSampleSharkAi } from '../lib/loaders';
 import {
   detectDominantCornerColor,
   rgbToHex,
@@ -29,7 +29,8 @@ export function useEmojiStudio() {
     createDefaultSettings('custom_emoji'),
   );
   const [activeTab, setActiveTab] = useState<StudioTab>('editor');
-  const [previewTheme, setPreviewTheme] = useState<PreviewTheme>('light');
+  const [previewTheme, setPreviewTheme] = useState<PreviewTheme>('dark');
+  const [eyedropperActive, setEyedropperActive] = useState(false);
   const [loadingFile, setLoadingFile] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -90,7 +91,7 @@ export function useEmojiStudio() {
     setLoadingFile(true);
     setLoadError(null);
     try {
-      const demo = await createDemoSharkMedia();
+      const demo = await loadSampleSharkAi();
       applyNewMedia(demo);
     } catch (err) {
       setLoadError(
@@ -100,6 +101,15 @@ export function useEmojiStudio() {
       setLoadingFile(false);
     }
   }, [applyNewMedia]);
+
+  const pickBgColorFromHex = useCallback((hex: string) => {
+    setSettings((prev) => ({
+      ...prev,
+      bgColorHex: hex,
+      bgRemoveMode: prev.bgRemoveMode === 'none' ? 'flood-corners' : prev.bgRemoveMode,
+    }));
+    setEyedropperActive(false);
+  }, []);
 
   const updateSettings = useCallback(
     (patch: Partial<EditorSettings>) => {
@@ -321,6 +331,9 @@ export function useEmojiStudio() {
     setActiveTab,
     previewTheme,
     setPreviewTheme,
+    eyedropperActive,
+    setEyedropperActive,
+    pickBgColorFromHex,
     loadingFile,
     loadError,
     setLoadError,
