@@ -1,0 +1,149 @@
+export type SourceFormat =
+  | 'ai'
+  | 'pdf'
+  | 'psd'
+  | 'png'
+  | 'jpg'
+  | 'gif'
+  | 'webp'
+  | 'svg'
+  | 'demo';
+
+export interface PsdLayerItem {
+  id: string;
+  name: string;
+  visible: boolean;
+  opacity: number;
+  left: number;
+  top: number;
+  canvas: HTMLCanvasElement | null;
+  isLikelyBackground: boolean;
+}
+
+export interface SourceFrame {
+  canvas: HTMLCanvasElement;
+  delayMs: number;
+}
+
+export interface LoadedMedia {
+  fileName: string;
+  baseName: string;
+  format: SourceFormat;
+  width: number;
+  height: number;
+  canvas: HTMLCanvasElement;
+  frames?: SourceFrame[];
+  pageCount?: number;
+  currentPage?: number;
+  renderPage?: (pageIndex: number) => Promise<HTMLCanvasElement>;
+  psdLayers?: PsdLayerItem[];
+  psdCompositeCanvas?: HTMLCanvasElement;
+}
+
+export type AnimationId =
+  | 'static'
+  | 'spin'
+  | 'wobble'
+  | 'flip3d'
+  | 'orbit'
+  | 'float'
+  | 'bounce'
+  | 'nod'
+  | 'heartbeat'
+  | 'shake'
+  | 'zoom'
+  | 'glitch'
+  | 'peek'
+  | 'party'
+  | 'rainbow'
+  | 'sparkle'
+  | 'original';
+
+export type AnimationCategory =
+  | 'static'
+  | 'rotation'
+  | 'reaction'
+  | 'emotion'
+  | 'effect'
+  | 'source';
+
+export type FitMode = 'auto-mec' | 'bbox' | 'manual';
+export type BgRemoveMode = 'none' | 'flood-corners' | 'color-key';
+export type OutlineMode = 'none' | 'white' | 'black' | 'custom';
+export type EasingMode = 'linear' | 'ease-in-out';
+
+export interface EditorSettings {
+  animation: AnimationId;
+  durationSec: number;
+  direction: 'ccw' | 'cw';
+  intensity: number;
+  easing: EasingMode;
+  fitMode: FitMode;
+  autoTrim: boolean;
+  paddingPx: number;
+  scale: number;
+  offsetX: number;
+  offsetY: number;
+  baseRotationDeg: number;
+  flipH: boolean;
+  flipV: boolean;
+  bgRemoveMode: BgRemoveMode;
+  bgColorHex: string;
+  bgTolerance: number;
+  bgEdgeCleanup: boolean;
+  outlineMode: OutlineMode;
+  outlineColor: string;
+  outlineWidth: number;
+  brightness: number;
+  contrast: number;
+  saturation: number;
+  hueShift: number;
+  alphaThreshold: number;
+  autoOptimize128KB: boolean;
+  frameCountMode: 'auto' | 'manual';
+  manualFrames: number;
+  maxColors: number;
+  supersample: boolean;
+  dither: boolean;
+  selectedGifFrameIndex: number;
+  emojiName: string;
+}
+
+export type PreviewTheme = 'light' | 'dark' | 'split' | 'checker';
+export type StudioTab = 'editor' | 'speed-compare' | 'all-animations';
+
+export interface GifBinaryVerification {
+  valid: boolean;
+  width: number;
+  height: number;
+  frameCount: number;
+  disposals: number[];
+  transparentFlags: number[];
+  delaysCs: number[];
+  loopCount: number | null;
+  byteSize: number;
+  underSlackLimit: boolean;
+}
+
+export interface GifExportResult {
+  blob: Blob;
+  bytes: Uint8Array;
+  url: string;
+  fileName: string;
+  frameCount: number;
+  delayMs: number;
+  actualDurationSec: number;
+  colorCount: number;
+  wasOptimized: boolean;
+  optimizationNote: string | null;
+  borderClipPixels: number;
+  verification: GifBinaryVerification;
+}
+
+export interface PngExportResult {
+  blob: Blob;
+  bytes: Uint8Array;
+  url: string;
+  fileName: string;
+  borderClipPixels: number;
+}
