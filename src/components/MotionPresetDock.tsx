@@ -71,7 +71,12 @@ export function MotionPresetDock({
           const durMs = Math.max(180, durSec * 1000);
           const progress = preset.isAnimated ? ((now - start) % durMs) / durMs : 0;
 
-          drawMotionTileFrame(ctx, TILE_SIZE, sprite, preset.id, progress, settings);
+          drawMotionTileFrame(ctx, TILE_SIZE, sprite, preset.id, progress, {
+            ...settings,
+            scale: Math.min(1, settings.scale),
+            offsetX: 0,
+            offsetY: 0,
+          });
         }
       }
       rafId = requestAnimationFrame(renderAll);

@@ -321,6 +321,7 @@ export function CanvasViewport({
   };
 
   const handleWheel = (e: ReactWheelEvent<HTMLDivElement>) => {
+    if (!e.ctrlKey && !e.metaKey) return;
     e.preventDefault();
     const delta = e.deltaY < 0 ? 0.04 : -0.04;
     const nextScale = Number(
@@ -352,7 +353,7 @@ export function CanvasViewport({
   return (
     <main className="flex min-w-0 flex-1 flex-col bg-[#0D0E10]">
       {/* Viewport Toolbar */}
-      <div className="flex h-9 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#26292E] bg-[#141619] px-3 text-[11px]">
+      <div className="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#26292E] bg-[#141619] px-3 py-1.5 text-[11px]">
         <div className="flex items-center gap-1">
           <button
             type="button"
@@ -569,7 +570,7 @@ export function CanvasViewport({
           <span className="hidden sm:inline">
             {eyedropperActive
               ? 'クリックで背景色を抽出'
-              : 'ドラッグ: 移動 / ホイール: 拡縮 / ダブルクリック: 中央'}
+              : 'ドラッグ: 移動 / ⌘+ホイール(ピンチ): 拡縮 / ダブルクリック: 中央'}
           </span>
         </div>
       </div>
