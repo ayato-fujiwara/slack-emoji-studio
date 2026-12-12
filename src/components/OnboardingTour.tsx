@@ -8,7 +8,7 @@ import {
 } from 'react';
 import { SAMPLE_SHARK_THUMB_URL } from '../lib/loaders/sampleLoader';
 
-export const ONBOARDING_SEEN_KEY = 'slack-emoji-studio:onboarding-v1';
+export const ONBOARDING_SEEN_KEY = 'slack-shark:onboarding-v1';
 
 export type OnboardingPhase =
   | 'closed'

@@ -39,7 +39,7 @@ jobs:
 
       - name: Build
         env:
-          VITE_BASE_PATH: /slack-emoji-studio/
+          VITE_BASE_PATH: /slack-shark/
         run: npm run build
 
       - name: Upload Pages artifact

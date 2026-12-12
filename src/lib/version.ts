@@ -5,4 +5,4 @@ export const APP_VERSION: string =
 
 export const APP_VERSION_TAG = `v${APP_VERSION}`;
 
-export const APP_RELEASE_URL = `https://github.com/ayato-fujiwara/slack-emoji-studio/releases/tag/${APP_VERSION_TAG}`;
+export const APP_RELEASE_URL = `https://github.com/ayato-fujiwara/slack-shark/releases/tag/${APP_VERSION_TAG}`;

@@ -2,7 +2,7 @@
 
 `.ai` / `.psd` / `.png` / `.jpg` / `.heic` / `.gif` / `.svg` / `.webp` / `.pdf` など主要な画像・デザインファイルから、Slackのカスタム絵文字規格（**128×128 px・128 KB未満・背景透過**）に最適化した静止画 PNG およびアニメーション GIF を**ブラウザ上だけで手軽かつ高精度に作成**できる Web アプリケーションです。
 
-* **公開デモ (GitHub Pages)**: https://ayato-fujiwara.github.io/slack-emoji-studio/
+* **公開デモ (GitHub Pages)**: https://ayato-fujiwara.github.io/slack-shark/
 
 > **プライバシー保護**: すべての解析・描画・GIFエンコード処理はブラウザ内（クライアントサイド）で完結します。アップロードしたファイルが外部サーバーへ送信されることはありません。
 

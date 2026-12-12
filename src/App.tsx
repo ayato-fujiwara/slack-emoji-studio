@@ -35,7 +35,8 @@ export function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [tourPhase, setTourPhase] = useState<OnboardingPhase>(() => {
     try {
-      return localStorage.getItem(ONBOARDING_SEEN_KEY) === '1'
+      return localStorage.getItem(ONBOARDING_SEEN_KEY) === '1' ||
+        localStorage.getItem('slack-emoji-studio:onboarding-v1') === '1'
         ? 'closed'
         : 'welcome';
     } catch {

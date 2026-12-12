@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.1.0](https://github.com/ayato-fujiwara/slack-emoji-studio/releases/tag/v0.1.0) (2026-12-12)
+## [0.1.0](https://github.com/ayato-fujiwara/slack-shark/releases/tag/v0.1.0) (2026-12-12)
 
 ### Features
 

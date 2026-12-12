@@ -11,7 +11,7 @@ describe('application version metadata', () => {
     expect(APP_VERSION).toMatch(/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/);
     expect(APP_VERSION_TAG).toBe(`v${APP_VERSION}`);
     expect(APP_RELEASE_URL).toBe(
-      `https://github.com/ayato-fujiwara/slack-emoji-studio/releases/tag/v${APP_VERSION}`,
+      `https://github.com/ayato-fujiwara/slack-shark/releases/tag/v${APP_VERSION}`,
     );
   });
 });
