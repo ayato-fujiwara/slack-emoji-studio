@@ -17,6 +17,7 @@ import {
   resizeCropRect,
   type ResizeHandle,
 } from '../lib/processing/crop';
+import { findSubjectCrop } from '../lib/processing/subjectCrop';
 import type { CropAspectMode, CropRect, LoadedMedia } from '../types/emoji';
 
 interface CropEditorCanvasProps {
@@ -81,11 +82,14 @@ export function CropEditorCanvas({
   const imgH = Math.max(1, uncroppedCanvas.height);
 
   const [aspectMode, setAspectMode] = useState<CropAspectMode>('free');
-  const [draftRect, setDraftRect] = useState<CropRect>(() =>
-    initialCropRect
-      ? clampCropRect(initialCropRect, imgW, imgH)
-      : createSuggestedInitialCropRect(imgW, imgH),
-  );
+  const startingRect = useMemo(() => {
+    if (initialCropRect) return clampCropRect(initialCropRect, imgW, imgH);
+    if (!isInitialCrop) return createSuggestedInitialCropRect(imgW, imgH);
+    const ctx = uncroppedCanvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return createFullCropRect(imgW, imgH);
+    return findSubjectCrop(ctx.getImageData(0, 0, imgW, imgH).data, imgW, imgH);
+  }, [uncroppedCanvas, initialCropRect, isInitialCrop, imgW, imgH]);
+  const [draftRect, setDraftRect] = useState(startingRect);
   const [containerSize, setContainerSize] = useState({ width: 760, height: 500 });
   const [isDragging, setIsDragging] = useState(false);
 
@@ -105,14 +109,12 @@ export function CropEditorCanvas({
     };
   }, []);
 
-  // Sync draftRect whenever underlying uncroppedCanvas or initialCropRect resets
   useEffect(() => {
-    setDraftRect(
-      initialCropRect
-        ? clampCropRect(initialCropRect, imgW, imgH)
-        : createSuggestedInitialCropRect(imgW, imgH),
-    );
-  }, [uncroppedCanvas, initialCropRect, imgW, imgH]);
+    dragRef.current = null;
+    setIsDragging(false);
+    setAspectMode('free');
+    setDraftRect(startingRect);
+  }, [startingRect]);
 
   // Draw the uncropped source canvas onto the display canvas
   useEffect(() => {
