@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/ayato-fujiwara/slack-emoji-studio/compare/v0.1.0...v0.2.0) (2026-12-12)
+
+
+### Features
+
+* add Slack Shark onboarding tour, magnetic cutout, smart auto-crop, and brush size preview ([081c687](https://github.com/ayato-fujiwara/slack-emoji-studio/commit/081c68792ff1923a644c67d389015dcd377c457f))
+
 ## [0.1.0](https://github.com/ayato-fujiwara/slack-emoji-studio/releases/tag/v0.1.0) (2026-12-12)
 
 ### Features
