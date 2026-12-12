@@ -16,6 +16,7 @@ import {
   useRef,
   useState,
   type DragEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
@@ -28,6 +29,7 @@ import {
 } from '../lib/export/gifDecoder';
 import { computeFrameSchedule } from '../lib/export/gifEncoder';
 import { SAMPLE_PRESETS, type SampleId } from '../lib/loaders/sampleLoader';
+import { clampOffset, nudgePreview } from '../lib/previewPosition';
 import { rgbToHex } from '../lib/processing/backgroundRemove';
 import { AUTO_CROP_ASPECT_THRESHOLD } from '../lib/processing/crop';
 import { prepareMediaSource, type PreparedSource } from '../lib/processing/preprocess';
@@ -512,6 +514,7 @@ export function CanvasViewport({
 
   const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (eyedropperActive || e.button !== 0) return;
+    e.currentTarget.focus({ preventScroll: true });
     e.currentTarget.setPointerCapture(e.pointerId);
     setIsDraggingOffset(true);
     dragOriginRef.current = {
@@ -537,14 +540,37 @@ export function CanvasViewport({
     // Magnetic snap to 0 within ±2px
     if (Math.abs(nextX) <= 2) nextX = 0;
     if (Math.abs(nextY) <= 2) nextY = 0;
-    nextX = Math.max(-48, Math.min(48, nextX));
-    nextY = Math.max(-48, Math.min(48, nextY));
-    onUpdateSettings({ offsetX: nextX, offsetY: nextY });
+    onUpdateSettings({ offsetX: clampOffset(nextX), offsetY: clampOffset(nextY) });
   };
 
   const handlePointerUp = () => {
     dragOriginRef.current = null;
     setIsDraggingOffset(false);
+  };
+
+  const handlePositionKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.defaultPrevented || e.target !== e.currentTarget || dragOriginRef.current) return;
+    const next = nudgePreview(settings, e.nativeEvent);
+    if (!next) return;
+    e.preventDefault();
+    if (next.offsetX !== settings.offsetX || next.offsetY !== settings.offsetY) {
+      onUpdateSettings(next);
+    }
+  };
+
+  const positionControls = (label: string) => {
+    if (eyedropperActive) return {};
+    return {
+      tabIndex: 0,
+      role: 'group',
+      'aria-label': `${label}。位置 X ${settings.offsetX} Y ${settings.offsetY}。矢印キーで1px、Shift＋矢印キーで10px移動`,
+      onKeyDown: handlePositionKeyDown,
+      onPointerDown: handlePointerDown,
+      onPointerMove: handlePointerMove,
+      onPointerUp: handlePointerUp,
+      onLostPointerCapture: handlePointerUp,
+      onDoubleClick: () => onUpdateSettings({ offsetX: 0, offsetY: 0 }),
+    };
   };
 
   const handleEyedropperClick = (e: ReactMouseEvent<HTMLCanvasElement>) => {
@@ -578,7 +604,7 @@ export function CanvasViewport({
           <button
             type="button"
             onClick={() => onToggleEyedropper(false)}
-            title="キャンバスをドラッグして位置調整、⌘+ホイールで拡大縮小"
+            title="プレビューをクリックまたはTabで選択。矢印キーで1px、Shift＋矢印キーで10px移動。ドラッグで移動、⌘＋ホイールで拡大縮小"
             className={`inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 font-medium transition ${
               !eyedropperActive
                 ? 'bg-[#23272F] text-white'
@@ -840,12 +866,9 @@ export function CanvasViewport({
           <div className="flex flex-wrap items-center justify-center gap-4 sm:flex-nowrap">
             <div className="flex flex-col items-center gap-1.5">
               <div
-                className="relative border border-[#2D313A] bg-[#1A1D21]"
+                className="position-preview relative border border-[#2D313A] bg-[#1A1D21]"
                 style={{ width: splitDisplayPx, height: splitDisplayPx }}
-                onPointerDown={handlePointerDown}
-                onPointerMove={handlePointerMove}
-                onPointerUp={handlePointerUp}
-                onDoubleClick={() => onUpdateSettings({ offsetX: 0, offsetY: 0 })}
+                {...positionControls('ダーク背景のプレビュー')}
               >
                 {showEncodedStaticImg && encodedStaticSrc ? (
                   <img
@@ -868,12 +891,9 @@ export function CanvasViewport({
 
             <div className="flex flex-col items-center gap-1.5">
               <div
-                className="relative border border-[#374151] bg-[#FFFFFF]"
+                className="position-preview relative border border-[#374151] bg-[#FFFFFF]"
                 style={{ width: splitDisplayPx, height: splitDisplayPx }}
-                onPointerDown={handlePointerDown}
-                onPointerMove={handlePointerMove}
-                onPointerUp={handlePointerUp}
-                onDoubleClick={() => onUpdateSettings({ offsetX: 0, offsetY: 0 })}
+                {...positionControls('ライト背景のプレビュー')}
               >
                 {showEncodedStaticImg && encodedStaticSrc ? (
                   <img
@@ -896,7 +916,7 @@ export function CanvasViewport({
           </div>
         ) : (
           <div
-            className={`relative select-none border border-[#2E323C] ${stageBgClass} ${
+            className={`position-preview relative select-none border border-[#2E323C] ${stageBgClass} ${
               eyedropperActive
                 ? 'cursor-crosshair'
                 : isDraggingOffset
@@ -904,12 +924,7 @@ export function CanvasViewport({
                   : 'cursor-grab'
             }`}
             style={{ width: displayPx, height: displayPx }}
-            onPointerDown={handlePointerDown}
-            onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerUp}
-            onDoubleClick={() => {
-              if (!eyedropperActive) onUpdateSettings({ offsetX: 0, offsetY: 0 });
-            }}
+            {...positionControls('メインプレビュー')}
           >
             {/* Technical center guides while dragging */}
             {isDraggingOffset && settings.offsetX === 0 && (
@@ -937,7 +952,7 @@ export function CanvasViewport({
         )}
 
         {/* Canvas HUD */}
-        <div className="mt-3 flex w-full max-w-xl items-center justify-between font-mono text-[10px] text-[#9CA3AF]">
+        <div className="mt-3 flex w-full max-w-xl flex-wrap items-center justify-between gap-x-2 gap-y-1 font-mono text-[10px] text-[#9CA3AF]">
           <span className="tabular-nums">
             128×128 PX · SCALE {Math.round(settings.scale * 100)}% · X:{settings.offsetX}{' '}
             Y:{settings.offsetY}
@@ -945,7 +960,7 @@ export function CanvasViewport({
           <span className="hidden sm:inline">
             {eyedropperActive
               ? 'クリックで背景色を抽出'
-              : 'ドラッグ: 移動 / ⌘+ホイール(ピンチ): 拡縮 / ダブルクリック: 中央'}
+              : 'ドラッグで移動 / 矢印 1px・Shift＋矢印 10px / ⌘＋ホイールで拡縮 / ダブルクリックで中央'}
           </span>
         </div>
         </div>

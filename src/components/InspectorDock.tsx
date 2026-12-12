@@ -21,6 +21,7 @@ import {
   normalizeSlackShortcode,
   SPEED_PRESETS,
 } from '../lib/animations/registry';
+import { MAX_OFFSET_PX } from '../lib/previewPosition';
 import type {
   CutoutMaskData,
   EditorSettings,
@@ -925,8 +926,8 @@ export function InspectorDock({
             <span className="mr-1 text-[#9CA3AF]">X</span>
             <NumberField
               label="位置 X"
-              min={-48}
-              max={48}
+              min={-MAX_OFFSET_PX}
+              max={MAX_OFFSET_PX}
               value={settings.offsetX}
               onChange={(offsetX) => onUpdateSettings({ offsetX })}
             />
@@ -935,8 +936,8 @@ export function InspectorDock({
             <span className="mr-1 text-[#9CA3AF]">Y</span>
             <NumberField
               label="位置 Y"
-              min={-48}
-              max={48}
+              min={-MAX_OFFSET_PX}
+              max={MAX_OFFSET_PX}
               value={settings.offsetY}
               onChange={(offsetY) => onUpdateSettings({ offsetY })}
             />

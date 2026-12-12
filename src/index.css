@@ -14,7 +14,8 @@
     scrollbar-color: #2c3038 #111316;
   }
 
-  :is(button, a, input, canvas):focus-visible {
+  :is(button, a, input, canvas):focus-visible,
+  .position-preview:focus {
     outline: 2px solid #60a5fa;
     outline-offset: 1px;
   }
