@@ -19,6 +19,7 @@
     "heic-to": "^1.6.7",
     "lucide-react": "^0.475.0",
     "omggif": "^1.0.10",
+    "onnxruntime-web": "1.21.0",
     "pdfjs-dist": "^4.10.38",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"

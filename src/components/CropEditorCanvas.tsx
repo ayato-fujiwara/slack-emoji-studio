@@ -92,6 +92,8 @@ export function CropEditorCanvas({
   const [draftRect, setDraftRect] = useState(startingRect);
   const [containerSize, setContainerSize] = useState({ width: 760, height: 500 });
   const [isDragging, setIsDragging] = useState(false);
+  const [detecting, setDetecting] = useState(false);
+  const detectionRef = useRef<AbortController | null>(null);
 
   const stageAreaRef = useRef<HTMLDivElement | null>(null);
   const imageBoxRef = useRef<HTMLDivElement | null>(null);
@@ -114,7 +116,45 @@ export function CropEditorCanvas({
     setIsDragging(false);
     setAspectMode('free');
     setDraftRect(startingRect);
-  }, [startingRect]);
+    if (!isInitialCrop || initialCropRect) {
+      setDetecting(false);
+      return;
+    }
+
+    // Show the fast local estimate immediately. A late result must never replace
+    // a manual adjustment or a different image's selection.
+    const controller = new AbortController();
+    detectionRef.current = controller;
+    setDetecting(true);
+    const timeout = window.setTimeout(() => {
+      controller.abort();
+      setDetecting(false);
+    }, 8000);
+    import('../lib/processing/detectFaces')
+      .then(({ detectFaceCrop }) => controller.signal.aborted
+        ? null
+        : detectFaceCrop(uncroppedCanvas, controller.signal))
+      .then(rect => {
+        if (rect && !controller.signal.aborted) setDraftRect(rect);
+      })
+      .catch(() => {
+        // Offline or unsupported WebAssembly: keep the colour-based estimate.
+      })
+      .finally(() => {
+        window.clearTimeout(timeout);
+        if (!controller.signal.aborted) setDetecting(false);
+      });
+    return () => {
+      controller.abort();
+      window.clearTimeout(timeout);
+      detectionRef.current = null;
+    };
+  }, [startingRect, isInitialCrop, initialCropRect, uncroppedCanvas]);
+
+  const stopDetection = () => {
+    detectionRef.current?.abort();
+    setDetecting(false);
+  };
 
   // Draw the uncropped source canvas onto the display canvas
   useEffect(() => {
@@ -194,6 +234,7 @@ export function CropEditorCanvas({
   };
 
   const handleSelectAspect = (nextAspect: CropAspectMode) => {
+    stopDetection();
     setAspectMode(nextAspect);
     if (nextAspect === '1:1') {
       setDraftRect((prev) => fitSquareCropRect(prev, imgW, imgH));
@@ -201,17 +242,20 @@ export function CropEditorCanvas({
   };
 
   const handleSelectFullImage = () => {
+    stopDetection();
     setAspectMode('free');
     setDraftRect(createFullCropRect(imgW, imgH));
   };
 
   const handleSelectCenterSquare = () => {
+    stopDetection();
     setAspectMode('1:1');
     setDraftRect(fitSquareCropRect(createFullCropRect(imgW, imgH), imgW, imgH));
   };
 
   const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
+    stopDetection();
     const handleEl = (e.target as HTMLElement).closest<HTMLElement>(
       '[data-crop-handle]',
     );
@@ -408,6 +452,9 @@ export function CropEditorCanvas({
               (元画像 {imgW}×{imgH})
             </span>
           </span>
+          {detecting && (
+            <span role="status" className="text-[10px] text-[#9CA3AF]">顔を検出中…</span>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5">
@@ -493,6 +540,7 @@ export function CropEditorCanvas({
             aria-label={`トリミング範囲 X ${draftRect.x} Y ${draftRect.y} 幅 ${draftRect.width} 高さ ${draftRect.height}。矢印キーで移動、Alt+矢印キーでサイズ調整`}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing || e.metaKey || e.ctrlKey) return;
+              if (e.key.startsWith('Arrow')) stopDetection();
               const step = e.shiftKey ? 10 : 1;
               const effAspect: CropAspectMode = e.shiftKey ? '1:1' : aspectMode;
               if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {

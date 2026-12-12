@@ -60,6 +60,17 @@ describe('subject-aware initial crop', () => {
     expect(rect.y + rect.height).toBe(167);
   });
 
+  it('does not isolate a corner fragment against a varied background', () => {
+    const { pixels, paint, crop } = scene(80, 120);
+    for (let y = 0; y < 120; y++) {
+      for (let x = 0; x < 80; x++) {
+        pixels[4 * (y * 80 + x)] = x + y;
+      }
+    }
+    paint(2, 81, 29, 36);
+    expect(crop()).toEqual(createFullCropRect(80, 120));
+  });
+
   it('uses the full frame when there is no clear subject', () => {
     const { paint, crop } = scene(128, 80);
     expect(crop()).toEqual(createFullCropRect(128, 80));

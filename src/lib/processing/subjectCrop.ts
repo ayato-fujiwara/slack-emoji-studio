@@ -66,7 +66,7 @@ function backgroundDistance(data: Uint8ClampedArray, w: number, h: number) {
       }
     }
   }
-  return distance;
+  return { distance, hasBackdrop: backdrop !== undefined };
 }
 
 // Use the largest connected region as the anchor. Include nearby fragments
@@ -79,7 +79,7 @@ export function findSubjectCrop(
   const full = createFullCropRect(width, height);
   const { data, w, h, step } = thumbnail(rgba, width, height);
   if (w < 3 || h < 3) return full;
-  const distance = backgroundDistance(data, w, h);
+  const { distance, hasBackdrop } = backgroundDistance(data, w, h);
   const queue = new Int32Array(w * h);
   const regions: {
     left: number; top: number; right: number; bottom: number; area: number;
@@ -128,6 +128,11 @@ export function findSubjectCrop(
     right = Math.max(right, region.right);
     bottom = Math.max(bottom, region.bottom);
   }
+
+  // On a varied background, a lone patch in one corner can be just a limb
+  // or a gap in the scenery. Preserve the full image when this is ambiguous.
+  const inCorner = (left <= pad || right + pad >= w) && (top <= pad || bottom + pad >= h);
+  if (!hasBackdrop && inCorner && right - left < w / 2 && bottom - top < h / 2) return full;
 
   const x = Math.max(0, Math.floor((left - pad) * step));
   const y = Math.max(0, Math.floor((top - pad) * step));
