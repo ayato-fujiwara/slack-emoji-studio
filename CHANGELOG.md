@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.2.0](https://github.com/ayato-fujiwara/slack-shark/compare/v0.1.0...v0.2.0) (2026-12-12)
+
+
+### Features
+
+* add Slack Shark onboarding tour, magnetic cutout, smart auto-crop, and brush size preview ([081c687](https://github.com/ayato-fujiwara/slack-shark/commit/081c68792ff1923a644c67d389015dcd377c457f))
+* nudge preview images with the arrow keys ([98a9aaa](https://github.com/ayato-fujiwara/slack-shark/commit/98a9aaa3a6a7aad72d9bb1f0121ef603f51e4d8c))
+* suggest a subject-aware crop when opening photos ([4452d64](https://github.com/ayato-fujiwara/slack-shark/commit/4452d6484e3a1ff91a63528449c0d65cacf40378))
+
+
+### Bug Fixes
+
+* leave more headroom for small faces in automatic crops ([19ad9ef](https://github.com/ayato-fujiwara/slack-shark/commit/19ad9ef5225d7ac3fada52fa331deb95e8fc6cd5))
+* prioritize faces in automatic crop suggestions ([e0c82f3](https://github.com/ayato-fujiwara/slack-shark/commit/e0c82f372d36cf4af2ab76647084b0f7c1518874))
+
 ## [0.1.0](https://github.com/ayato-fujiwara/slack-shark/releases/tag/v0.1.0) (2026-12-12)
 
 ### Features
