@@ -51,6 +51,9 @@ function overlaps(a: CropRect, b: CropRect) {
 export function frameFaces(faces: CropRect[], width: number, height: number): CropRect | null {
   if (!faces.length) return null;
   const largest = Math.max(...faces.map(f => f.width * f.height));
+  // Small detections can miss much of the forehead. Aim for 10% of the
+  // longer edge above the face centre, bounded by the face's own size.
+  const headroom = Math.max(width, height) * 0.1;
   let left = width, top = height, right = 0, bottom = 0;
   for (const face of faces) {
     // Frame similarly sized people together, ignoring faces in the distance.
@@ -58,11 +61,13 @@ export function frameFaces(faces: CropRect[], width: number, height: number): Cr
     const size = Math.max(face.width, face.height);
     const cx = face.x + face.width / 2;
     const cy = face.y + face.height / 2;
-    // Leave space above the forehead for hair and a little more below for shoulders.
-    left = Math.min(left, cx - 1.2 * size);
-    right = Math.max(right, cx + 1.2 * size);
-    top = Math.min(top, cy - 1.05 * size);
-    bottom = Math.max(bottom, cy + 1.35 * size);
+    const above = Math.min(1.45 * size, Math.max(1.05 * size, headroom));
+    const below = 1.35 * size;
+    const halfSide = (above + below) / 2;
+    left = Math.min(left, cx - halfSide);
+    right = Math.max(right, cx + halfSide);
+    top = Math.min(top, cy - above);
+    bottom = Math.max(bottom, cy + below);
   }
   return clampCropRect({ x: left, y: top, width: right - left, height: bottom - top }, width, height);
 }

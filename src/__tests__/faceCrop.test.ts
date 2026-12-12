@@ -30,6 +30,19 @@ describe('portrait crop', () => {
     expect(rect.y + rect.height).toBeLessThan(649);
   });
 
+  it('keeps the crown and shoulders of a small face in a wide shot', () => {
+    // The detector locates the face at y=93..131, but the hair starts at y=62.
+    for (const scale of [1, 4]) {
+      const rect = frameFaces([{
+        x: 226 * scale, y: 93 * scale, width: 31 * scale, height: 38 * scale,
+      }], 548 * scale, 342 * scale)!;
+      expect(rect.y).toBeLessThan(62 * scale);
+      expect(rect.y + rect.height).toBeGreaterThan(158 * scale);
+      expect(rect.width).toBe(rect.height);
+      expect(rect.width).toBeLessThan(3 * 38 * scale);
+    }
+  });
+
   it('keeps the main group together without zooming out for distant faces', () => {
     const rect = frameFaces([
       { x: 10, y: 10, width: 18, height: 20 },
