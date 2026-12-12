@@ -14,6 +14,11 @@
     scrollbar-color: #2c3038 #111316;
   }
 
+  :is(button, a, input, canvas):focus-visible {
+    outline: 2px solid #60a5fa;
+    outline-offset: 1px;
+  }
+
   *::-webkit-scrollbar {
     width: 6px;
     height: 6px;
@@ -54,16 +59,17 @@
 .studio-slider {
   -webkit-appearance: none;
   appearance: none;
-  height: 2px;
-  background: #2b2f38;
+  /* Give the pointer a full control-height hit area around the slim track. */
+  height: 24px;
+  background: linear-gradient(#495162, #495162) center / 100% 2px no-repeat;
   border-radius: 1px;
   outline: none;
   cursor: pointer;
 }
 
 .studio-slider:focus-visible {
-  outline: 1px solid #3b82f6;
-  outline-offset: 4px;
+  outline: 2px solid #60a5fa;
+  outline-offset: 1px;
 }
 
 .studio-slider:focus-visible::-webkit-slider-thumb {

@@ -1,14 +1,13 @@
 import { applyPalette, GIFEncoder, quantize } from 'gifenc';
 import type { EditorSettings, GifExportResult } from '../../types/emoji';
 import { getAnimationMeta, normalizeSlackShortcode } from '../animations/registry';
-import { renderEmojiFrame } from '../animations/renderer';
+import { renderEmojiFrame, type RenderCanvas, type RenderSource } from '../animations/renderer';
 import {
   countBorderClipPixels,
   hasVisiblePixels,
 } from '../processing/geometry';
-import type { PreparedSource } from '../processing/preprocess';
 import {
-  SLACK_EMOJI_MAX_BYTES,
+  isUnderSlackByteLimit,
   SLACK_EMOJI_MAX_FRAMES,
   SLACK_EMOJI_SAFE_TARGET_BYTES,
   verifyGifBytes,
@@ -29,11 +28,13 @@ export function sampleOriginalFrameIndices(
 ): OriginalFrameSample[] {
   if (srcLen <= 0) return [];
   const count = Math.max(1, Math.min(srcLen, Math.round(targetCount)));
+  if (count === 1) return [{ index: 0, nextIndex: srcLen }];
   const out: OriginalFrameSample[] = [];
+  // Preserve both ends of the motion, including a long-held final pose.
+  const indexAt = (k: number) => Math.round((k * (srcLen - 1)) / (count - 1));
   for (let k = 0; k < count; k++) {
-    const index = Math.floor((k * srcLen) / count);
-    const nextIndex =
-      k + 1 < count ? Math.floor(((k + 1) * srcLen) / count) : srcLen;
+    const index = indexAt(k);
+    const nextIndex = k + 1 < count ? indexAt(k + 1) : srcLen;
     out.push({ index, nextIndex });
   }
   return out;
@@ -282,6 +283,11 @@ export function encodeFramesToGifBytes(options: EncodeRawFramesOptions): Uint8Ar
     const indices = mapFrameIndices(rgba, opaquePalette, width, height, dither);
     const colorDepth = Math.max(2, Math.ceil(Math.log2(fullPalette.length)));
     const delayMs = Math.max(20, Math.round((delaysMs[i] ?? 50) / 10) * 10);
+    // A thinned original can combine several valid delays into a value
+    // larger than the GIF control block's unsigned 16-bit centisecond field.
+    if (delayMs > 65_535 * 10) {
+      throw new Error('間引き後の1コマの表示時間が長すぎます。元のGIFの表示時間を短くしてください。');
+    }
 
     encoder.writeFrame(indices, width, height, {
       palette: i === 0 || perFramePalette ? fullPalette : undefined,
@@ -334,9 +340,7 @@ export function encodeWithAutoOptimize(options: OptimizeGifOptions): {
     autoOptimize128KB,
   } = options;
 
-  const safeInitialFrames = autoOptimize128KB
-    ? Math.max(1, Math.min(SLACK_EMOJI_MAX_FRAMES, initialFrameCount))
-    : Math.max(1, initialFrameCount);
+  const safeInitialFrames = Math.max(1, Math.min(SLACK_EMOJI_MAX_FRAMES, initialFrameCount));
 
   const sumDelays = (delays: number[]) =>
     delays.reduce((acc, d) => acc + Math.max(20, Math.round(d / 10) * 10), 0);
@@ -470,7 +474,7 @@ export function encodeWithAutoOptimize(options: OptimizeGifOptions): {
     dither: false,
   });
 
-  // Step 4: Progressive tightening ladder guaranteeing <= 128 KB (131,072 bytes)
+  // Step 4: Progressive tightening ladder targeting less than 128 KiB.
   if (bytes.length > SLACK_EMOJI_SAFE_TARGET_BYTES) {
     const tighteningLadder = [
       { frames: 10, quantStep: 32, colors: 16 },
@@ -489,18 +493,8 @@ export function encodeWithAutoOptimize(options: OptimizeGifOptions): {
     for (const step of tighteningLadder) {
       const targetFrames = Math.min(safeInitialFrames, step.frames);
       const targetColors = Math.min(initialMaxColors, step.colors);
-      if (
-        targetFrames >= lastRender.framesRgba.length &&
-        targetColors >= finalColors &&
-        bytes.length > SLACK_EMOJI_MAX_BYTES
-      ) {
-        // Still try higher quantStep if frame/color counts match
-        if (targetFrames === 1 && targetColors <= 8) {
-          // allow final 1-frame snap
-        } else if (targetFrames > lastRender.framesRgba.length) {
-          continue;
-        }
-      }
+      if (targetFrames > lastRender.framesRgba.length &&
+          targetColors >= finalColors && !isUnderSlackByteLimit(bytes.length)) continue;
 
       const candidateRender = renderFramesAtCount(targetFrames, step.quantStep);
       const candidateBytes = encodeFramesToGifBytes({
@@ -548,10 +542,10 @@ export function encodeWithAutoOptimize(options: OptimizeGifOptions): {
   };
 }
 
-export function exportAnimatedGif(
-  prepared: PreparedSource,
+export function encodeAnimatedGif(
+  prepared: RenderSource,
   settings: EditorSettings,
-): GifExportResult {
+): Omit<GifExportResult, 'url' | 'blob'> {
   const size = 128;
   const meta = getAnimationMeta(settings.animation);
   const isOriginalGif =
@@ -585,6 +579,13 @@ export function exportAnimatedGif(
     maxBorderClips = 0;
     const framesRgba: Uint8ClampedArray[] = [];
     const delaysMs: number[] = [];
+    const addFrame = (canvas: RenderCanvas) => {
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) throw new Error('GIFフレームの取得に失敗しました。再試行してください。');
+      const data = ctx.getImageData(0, 0, size, size).data;
+      maxBorderClips = Math.max(maxBorderClips, countBorderClipPixels(data, size, size, 1));
+      framesRgba.push(data);
+    };
 
     if (isOriginalGif && prepared.frames && prepared.frameDelaysMs) {
       const srcLen = prepared.frames.length;
@@ -599,14 +600,7 @@ export function exportAnimatedGif(
           quantizeStep,
           originalFrameIndex: i,
         });
-        const ctx = canvas.getContext('2d', { willReadFrequently: true });
-        if (!ctx) continue;
-        const data = new Uint8ClampedArray(ctx.getImageData(0, 0, size, size).data);
-        maxBorderClips = Math.max(
-          maxBorderClips,
-          countBorderClipPixels(data, size, size, 1),
-        );
-        framesRgba.push(data);
+        addFrame(canvas);
         const combinedDelay = prepared.frameDelaysMs
           .slice(i, nextIndex)
           .reduce((a, b) => a + b, 0);
@@ -628,14 +622,7 @@ export function exportAnimatedGif(
         forGif: true,
         quantizeStep,
       });
-      const ctx = canvas.getContext('2d', { willReadFrequently: true });
-      if (!ctx) continue;
-      const data = new Uint8ClampedArray(ctx.getImageData(0, 0, size, size).data);
-      maxBorderClips = Math.max(
-        maxBorderClips,
-        countBorderClipPixels(data, size, size, 1),
-      );
-      framesRgba.push(data);
+      addFrame(canvas);
       delaysMs.push(frameDelays[i] ?? 50);
     }
 
@@ -654,15 +641,10 @@ export function exportAnimatedGif(
   });
 
   const verification = verifyGifBytes(result.bytes);
-  const blobBytes = new Uint8Array(result.bytes);
-  const blob = new Blob([blobBytes], { type: 'image/gif' });
-  const url = URL.createObjectURL(blob);
   const cleanName = normalizeSlackShortcode(settings.emojiName || 'custom_emoji');
 
   return {
-    blob,
     bytes: result.bytes,
-    url,
     fileName: `${cleanName}.gif`,
     frameCount: result.frameCount,
     delayMs: result.delayMs,
@@ -675,4 +657,13 @@ export function exportAnimatedGif(
     emptyFrameCount: result.emptyFrameCount,
     verification,
   };
+}
+
+export function withGifUrl(result: ReturnType<typeof encodeAnimatedGif>): GifExportResult {
+  const blob = new Blob([new Uint8Array(result.bytes)], { type: 'image/gif' });
+  return { ...result, blob, url: URL.createObjectURL(blob) };
+}
+
+export function exportAnimatedGif(prepared: RenderSource, settings: EditorSettings): GifExportResult {
+  return withGifUrl(encodeAnimatedGif(prepared, settings));
 }

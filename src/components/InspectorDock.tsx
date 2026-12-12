@@ -52,6 +52,56 @@ interface InspectorDockProps {
   onSelectPdfPage: (pageIndex: number) => void;
 }
 
+function NumberField({
+  label,
+  value,
+  min,
+  max,
+  step = 1,
+  decimals = 0,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step?: number;
+  decimals?: number;
+  onChange: (val: number) => void;
+}) {
+  // Keep intermediate input such as "-" and "0." intact while typing.
+  const [draft, setDraft] = useState<string | null>(null);
+  const apply = (next: number) => {
+    if (!Number.isFinite(next)) return;
+    const rounded = Number(next.toFixed(decimals));
+    const bounded = Math.max(min, Math.min(max, rounded));
+    if (bounded !== value) onChange(bounded);
+  };
+  return (
+    <input
+      type="number"
+      aria-label={label}
+      min={min}
+      max={max}
+      step={step}
+      value={draft ?? Number(value.toFixed(decimals))}
+      onChange={(e) => {
+        const { value: text, valueAsNumber } = e.currentTarget;
+        setDraft(text);
+        if (valueAsNumber >= min && valueAsNumber <= max) apply(valueAsNumber);
+      }}
+      onBlur={(e) => {
+        if (draft !== null) apply(e.currentTarget.valueAsNumber);
+        setDraft(null);
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' && !e.nativeEvent.isComposing) e.currentTarget.blur();
+      }}
+      className="w-full min-w-0 bg-transparent text-right text-[#E5E7EB] [appearance:textfield] focus-visible:outline-2 focus-visible:outline-[#60A5FA] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+    />
+  );
+}
+
 function PropSlider({
   label,
   min,
@@ -85,22 +135,16 @@ function PropSlider({
         className="studio-slider w-full"
       />
       <div className="flex h-6 items-center rounded-[2px] border border-[#2A2E37] bg-[#0D0E10] px-1.5 font-mono text-[10px] tabular-nums text-[#E5E7EB]">
-        <input
-          type="number"
-          aria-label={`${label} 数値入力`}
+        <NumberField
+          label={`${label} 数値入力`}
           min={min}
           max={max}
           step={step}
-          value={decimals > 0 ? Number(value.toFixed(decimals)) : Math.round(value)}
-          onChange={(e) => {
-            const parsed = parseFloat(e.target.value);
-            if (!Number.isNaN(parsed)) {
-              onChange(Math.max(min, Math.min(max, parsed)));
-            }
-          }}
-          className="w-full min-w-0 bg-transparent text-right [appearance:textfield] focus:outline-none [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+          decimals={decimals}
+          value={value}
+          onChange={onChange}
         />
-        {unit && <span className="ml-0.5 shrink-0 text-[#6B7280]">{unit}</span>}
+        {unit && <span className="ml-0.5 shrink-0 text-[#9CA3AF]">{unit}</span>}
       </div>
     </div>
   );
@@ -202,11 +246,11 @@ export function InspectorDock({
           )}
         </div>
         <div
-          className={`flex h-7 items-center rounded-[2px] border bg-[#0D0E10] px-2 font-mono text-[11px] ${
+          className={`flex h-7 items-center rounded-[2px] border bg-[#0D0E10] px-2 font-mono text-[11px] focus-within:ring-2 focus-within:ring-[#60A5FA] ${
             isCustomEmojiName ? 'border-[#3B82F6]/70' : 'border-[#2A2E37]'
           }`}
         >
-          <span className="text-[#6B7280]">:</span>
+          <span className="text-[#9CA3AF]">:</span>
           <input
             type="text"
             aria-label="Slack絵文字名 (モバイル)"
@@ -220,7 +264,7 @@ export function InspectorDock({
             }}
             className="w-full bg-transparent px-1 font-mono text-[11px] font-medium text-[#F3F4F6] placeholder-[#4B5563] focus:outline-none"
           />
-          <span className="text-[#6B7280]">:</span>
+          <span className="text-[#9CA3AF]">:</span>
           <button
             type="button"
             onClick={handleCopyShortcode}
@@ -253,6 +297,7 @@ export function InspectorDock({
                 key={i}
                 type="button"
                 onClick={() => onSelectPdfPage(i)}
+                aria-pressed={(media.currentPage ?? 0) === i}
                 className={`h-6 rounded-[2px] border px-2 font-mono text-[10px] ${
                   (media.currentPage ?? 0) === i
                     ? 'border-[#3B82F6] bg-[#2563EB] text-white'
@@ -288,13 +333,14 @@ export function InspectorDock({
                 key={layer.id}
                 type="button"
                 onClick={() => onTogglePsdLayer(layer.id)}
+                aria-pressed={layer.visible}
                 className="flex h-6 w-full items-center justify-between rounded-[2px] border border-[#26292E] bg-[#0D0E10] px-2 text-left text-[11px] hover:border-[#3D424D]"
               >
                 <span className="truncate text-[#D1D5DB]">{layer.name}</span>
                 {layer.visible ? (
                   <Eye className="h-3 w-3 shrink-0 text-[#60A5FA]" />
                 ) : (
-                  <EyeOff className="h-3 w-3 shrink-0 text-[#6B7280]" />
+                  <EyeOff className="h-3 w-3 shrink-0 text-[#9CA3AF]" />
                 )}
               </button>
             ))}
@@ -352,6 +398,7 @@ export function InspectorDock({
                   type="button"
                   title={`${sp.label} (${sp.tag})`}
                   onClick={() => onUpdateSettings({ durationSec: sp.durationSec })}
+                  aria-pressed={active}
                   className={`h-6 rounded-[2px] border font-mono text-[10px] tabular-nums transition ${
                     active
                       ? 'border-[#3B82F6] bg-[#2563EB] text-white'
@@ -371,6 +418,7 @@ export function InspectorDock({
                 <button
                   type="button"
                   onClick={() => onUpdateSettings({ direction: 'ccw' })}
+                  aria-pressed={settings.direction === 'ccw'}
                   className={`h-5 rounded-[2px] text-[10px] font-medium ${
                     settings.direction === 'ccw'
                       ? 'bg-[#2563EB] text-white'
@@ -382,6 +430,7 @@ export function InspectorDock({
                 <button
                   type="button"
                   onClick={() => onUpdateSettings({ direction: 'cw' })}
+                  aria-pressed={settings.direction === 'cw'}
                   className={`h-5 rounded-[2px] text-[10px] font-medium ${
                     settings.direction === 'cw'
                       ? 'bg-[#2563EB] text-white'
@@ -413,6 +462,7 @@ export function InspectorDock({
                 <button
                   type="button"
                   onClick={() => onUpdateSettings({ easing: 'linear' })}
+                  aria-pressed={settings.easing === 'linear'}
                   className={`h-5 rounded-[2px] text-[10px] font-medium ${
                     settings.easing === 'linear'
                       ? 'bg-[#23272F] text-white'
@@ -424,6 +474,7 @@ export function InspectorDock({
                 <button
                   type="button"
                   onClick={() => onUpdateSettings({ easing: 'ease-in-out' })}
+                  aria-pressed={settings.easing === 'ease-in-out'}
                   className={`h-5 rounded-[2px] text-[10px] font-medium ${
                     settings.easing === 'ease-in-out'
                       ? 'bg-[#23272F] text-white'
@@ -466,7 +517,8 @@ export function InspectorDock({
               <button
                 type="button"
                 onClick={() => onUpdateSettings({ cutoutModel: 'isnet_quint8' })}
-                className={`h-4 whitespace-nowrap rounded-[2px] px-1.5 text-[9px] font-medium ${
+                aria-pressed={settings.cutoutModel === 'isnet_quint8'}
+                className={`h-6 whitespace-nowrap rounded-[2px] px-1.5 text-[10px] font-medium ${
                   settings.cutoutModel === 'isnet_quint8'
                     ? 'bg-[#23272F] text-white'
                     : 'text-[#9CA3AF]'
@@ -477,7 +529,8 @@ export function InspectorDock({
               <button
                 type="button"
                 onClick={() => onUpdateSettings({ cutoutModel: 'isnet_fp16' })}
-                className={`h-4 whitespace-nowrap rounded-[2px] px-1.5 text-[9px] font-medium ${
+                aria-pressed={settings.cutoutModel === 'isnet_fp16'}
+                className={`h-6 whitespace-nowrap rounded-[2px] px-1.5 text-[10px] font-medium ${
                   settings.cutoutModel === 'isnet_fp16'
                     ? 'bg-[#23272F] text-white'
                     : 'text-[#9CA3AF]'
@@ -503,7 +556,13 @@ export function InspectorDock({
           </button>
 
           {aiCutoutStatus.running && (
-            <div className="h-1 w-full bg-[#1E2128]">
+            <div
+              role="progressbar"
+              aria-label="AI切り抜き"
+              aria-valuenow={aiCutoutStatus.pct}
+              aria-valuetext={aiCutoutStatus.label}
+              className="h-1 w-full bg-[#1E2128]"
+            >
               <div
                 className="h-full bg-[#3B82F6] transition-all duration-150"
                 style={{ width: `${Math.max(6, aiCutoutStatus.pct)}%` }}
@@ -512,7 +571,7 @@ export function InspectorDock({
           )}
 
           {aiCutoutStatus.error && (
-            <div className="border border-[#7F1D1D] bg-[#2A1215] px-2 py-1.5 text-[10px] text-[#FCA5A5]">
+            <div role="alert" className="break-words border border-[#7F1D1D] bg-[#2A1215] px-2 py-1.5 text-[11px] text-[#FCA5A5]">
               {aiCutoutStatus.error}
             </div>
           )}
@@ -605,6 +664,7 @@ export function InspectorDock({
                 type="button"
                 title={m.title}
                 onClick={() => onUpdateSettings({ bgRemoveMode: m.id })}
+                aria-pressed={settings.bgRemoveMode === m.id}
                 className={`h-5 rounded-[2px] text-[10px] font-medium ${
                   settings.bgRemoveMode === m.id
                     ? 'bg-[#2563EB] text-white'
@@ -637,6 +697,7 @@ export function InspectorDock({
                 <button
                   type="button"
                   onClick={() => onToggleEyedropper(!eyedropperActive)}
+                  aria-pressed={eyedropperActive}
                   className={`ml-auto inline-flex h-6 items-center gap-1 rounded-[2px] border px-2 text-[10px] font-medium ${
                     eyedropperActive
                       ? 'border-[#3B82F6] bg-[#2563EB] text-white'
@@ -693,6 +754,7 @@ export function InspectorDock({
                 key={o.id}
                 type="button"
                 onClick={() => onUpdateSettings({ outlineMode: o.id })}
+                aria-pressed={settings.outlineMode === o.id}
                 className={`h-5 rounded-[2px] text-[10px] font-medium ${
                   settings.outlineMode === o.id
                     ? 'bg-[#23272F] text-white'
@@ -802,6 +864,7 @@ export function InspectorDock({
               type="button"
               title="回転しても角が枠からはみ出ないサイズに自動調整"
               onClick={() => onUpdateSettings({ fitMode: 'auto-mec' })}
+              aria-pressed={settings.fitMode === 'auto-mec'}
               className={`h-5 rounded-[2px] text-[10px] font-medium ${
                 settings.fitMode === 'auto-mec'
                   ? 'bg-[#23272F] text-white'
@@ -814,6 +877,7 @@ export function InspectorDock({
               type="button"
               title="枠いっぱいに大きく表示（回転時に角が切れる場合があります）"
               onClick={() => onUpdateSettings({ fitMode: 'bbox' })}
+              aria-pressed={settings.fitMode === 'bbox'}
               className={`h-5 rounded-[2px] text-[10px] font-medium ${
                 settings.fitMode === 'bbox'
                   ? 'bg-[#23272F] text-white'
@@ -858,41 +922,23 @@ export function InspectorDock({
         <div className="grid grid-cols-[78px_1fr_1fr] items-center gap-2">
           <span className="text-[#9CA3AF]">位置 X / Y</span>
           <div className="flex h-6 items-center rounded-[2px] border border-[#2A2E37] bg-[#0D0E10] px-1.5 font-mono text-[10px] tabular-nums">
-            <span className="mr-1 text-[#6B7280]">X</span>
-            <input
-              type="number"
-              aria-label="位置 X"
+            <span className="mr-1 text-[#9CA3AF]">X</span>
+            <NumberField
+              label="位置 X"
               min={-48}
               max={48}
               value={settings.offsetX}
-              onChange={(e) =>
-                onUpdateSettings({
-                  offsetX: Math.max(
-                    -48,
-                    Math.min(48, parseInt(e.target.value || '0', 10) || 0),
-                  ),
-                })
-              }
-              className="w-full min-w-0 bg-transparent text-right text-[#E5E7EB] [appearance:textfield] focus:outline-none [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+              onChange={(offsetX) => onUpdateSettings({ offsetX })}
             />
           </div>
           <div className="flex h-6 items-center rounded-[2px] border border-[#2A2E37] bg-[#0D0E10] px-1.5 font-mono text-[10px] tabular-nums">
-            <span className="mr-1 text-[#6B7280]">Y</span>
-            <input
-              type="number"
-              aria-label="位置 Y"
+            <span className="mr-1 text-[#9CA3AF]">Y</span>
+            <NumberField
+              label="位置 Y"
               min={-48}
               max={48}
               value={settings.offsetY}
-              onChange={(e) =>
-                onUpdateSettings({
-                  offsetY: Math.max(
-                    -48,
-                    Math.min(48, parseInt(e.target.value || '0', 10) || 0),
-                  ),
-                })
-              }
-              className="w-full min-w-0 bg-transparent text-right text-[#E5E7EB] [appearance:textfield] focus:outline-none [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+              onChange={(offsetY) => onUpdateSettings({ offsetY })}
             />
           </div>
         </div>
@@ -912,6 +958,7 @@ export function InspectorDock({
           <button
             type="button"
             onClick={() => onUpdateSettings({ flipH: !settings.flipH })}
+            aria-pressed={settings.flipH}
             className={`inline-flex h-6 items-center justify-center gap-1 rounded-[2px] border text-[10px] font-medium ${
               settings.flipH
                 ? 'border-[#3B82F6] bg-[#1B2B47] text-white'
@@ -924,6 +971,7 @@ export function InspectorDock({
           <button
             type="button"
             onClick={() => onUpdateSettings({ flipV: !settings.flipV })}
+            aria-pressed={settings.flipV}
             className={`inline-flex h-6 items-center justify-center gap-1 rounded-[2px] border text-[10px] font-medium ${
               settings.flipV
                 ? 'border-[#3B82F6] bg-[#1B2B47] text-white'
@@ -941,6 +989,7 @@ export function InspectorDock({
         <button
           type="button"
           onClick={() => setColorOpen((v) => !v)}
+          aria-expanded={colorOpen}
           className="flex h-8 w-full items-center justify-between px-3 text-left hover:bg-[#191C21]"
         >
           <span className="flex items-center gap-1 text-[10px] font-bold tracking-[0.08em] text-[#9CA3AF] uppercase">
@@ -1020,6 +1069,7 @@ export function InspectorDock({
         <button
           type="button"
           onClick={() => setEncodingOpen((v) => !v)}
+          aria-expanded={encodingOpen}
           className="flex h-8 w-full items-center justify-between px-3 text-left hover:bg-[#191C21]"
         >
           <span className="flex items-center gap-1 text-[10px] font-bold tracking-[0.08em] text-[#9CA3AF] uppercase">
@@ -1030,7 +1080,7 @@ export function InspectorDock({
             )}
             GIFエンコード設定
           </span>
-          <span className="font-mono text-[10px] text-[#6B7280]">
+          <span className="font-mono text-[10px] text-[#9CA3AF]">
             {settings.autoOptimize128KB ? '自動128KB' : '手動'} · {settings.maxColors}色
           </span>
         </button>
@@ -1077,6 +1127,7 @@ export function InspectorDock({
                 <button
                   type="button"
                   onClick={() => onUpdateSettings({ frameCountMode: 'auto' })}
+                  aria-pressed={settings.frameCountMode === 'auto'}
                   className={`h-5 rounded-[2px] text-[10px] ${
                     settings.frameCountMode === 'auto'
                       ? 'bg-[#23272F] text-white'
@@ -1088,6 +1139,7 @@ export function InspectorDock({
                 <button
                   type="button"
                   onClick={() => onUpdateSettings({ frameCountMode: 'manual' })}
+                  aria-pressed={settings.frameCountMode === 'manual'}
                   className={`h-5 rounded-[2px] text-[10px] ${
                     settings.frameCountMode === 'manual'
                       ? 'bg-[#23272F] text-white'
@@ -1121,6 +1173,7 @@ export function InspectorDock({
                     key={c}
                     type="button"
                     onClick={() => onUpdateSettings({ maxColors: c })}
+                    aria-pressed={settings.maxColors === c}
                     className={`h-6 rounded-[2px] border font-mono text-[10px] ${
                       settings.maxColors === c
                         ? 'border-[#3B82F6] bg-[#2563EB] text-white'

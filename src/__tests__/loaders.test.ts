@@ -11,7 +11,9 @@ import {
 } from '../lib/loaders/gifLoader';
 import { hasHeicHeader } from '../lib/loaders/heicLoader';
 import {
+  assertPsdDecodeBudget,
   computeNormalizedPsdBounds,
+  loadPsdBuffer,
   mapPsdBlendMode,
   PSD_MAX_DIMENSION,
   scaleLayerBounds,
@@ -151,6 +153,36 @@ describe('media format loaders & parsers', () => {
     ]);
     expect(hasHeicHeader(validHeicBytes)).toBe(true);
     expect(hasHeicHeader(new TextEncoder().encode('%PDF-1.6'))).toBe(false);
+  });
+
+  it('rejects oversized PSD dimensions before reading any pixel data', async () => {
+    // A PSD header and three empty metadata sections, with no raster bytes.
+    const buffer = new ArrayBuffer(38);
+    const header = new DataView(buffer);
+    header.setUint32(0, 0x38425053); // 8BPS
+    header.setUint16(4, 1);
+    header.setUint16(12, 3);
+    header.setUint32(14, 1);
+    header.setUint32(18, 16_385);
+    header.setUint16(22, 8);
+    header.setUint16(24, 3);
+    await expect(loadPsdBuffer(buffer, 'wide.psd', 'wide')).rejects.toThrow(/解像度が大きすぎる/);
+  });
+
+  it('accounts for PSD groups, hidden layers, masks and channel depth before decoding', () => {
+    const regular = { left: 0, top: 0, right: 1024, bottom: 1024 };
+    expect(() => assertPsdDecodeBudget({
+      width: 1024, height: 1024, children: Array(16).fill(regular),
+    })).not.toThrow();
+    const large = { left: -1000, top: 0, right: 5000, bottom: 6000 };
+    const media = { width: 6000, height: 6000 };
+    expect(() => assertPsdDecodeBudget({ ...media, children: [large] })).not.toThrow();
+    expect(() => assertPsdDecodeBudget({
+      ...media, children: [{ children: [{ ...large, hidden: true, mask: large }] }],
+    })).toThrow(/レイヤー/);
+    expect(() => assertPsdDecodeBudget({
+      ...media, bitsPerChannel: 16, children: [large],
+    })).toThrow(/レイヤー/);
   });
 
   it('normalizes oversized PSD bounds, aligns scaled layer edges, and maps blend modes', () => {

@@ -67,11 +67,8 @@ export function restoreMaskSnapshot(
   mask: CutoutMaskData,
   snapshot: MaskSnapshot,
 ): void {
-  if (snapshot.aiAlpha && mask.aiAlpha) {
-    if (snapshot.aiAlpha !== mask.aiAlpha) {
-      mask.aiAlpha.set(snapshot.aiAlpha);
-    }
-  } else {
+  // Older manual snapshots may still reference the current alpha buffer.
+  if (snapshot.aiAlpha !== mask.aiAlpha) {
     mask.aiAlpha = snapshot.aiAlpha ? new Uint8Array(snapshot.aiAlpha) : null;
   }
   mask.manualKeep.set(snapshot.manualKeep);
@@ -108,16 +105,20 @@ export function writeSubMaskToMaster(
   if (copyW <= 0 || copyH <= 0) return;
 
   if (sub.aiAlpha) {
-    if (!master.aiAlpha) {
-      master.aiAlpha = new Uint8Array(master.width * master.height).fill(255);
-    }
+    // Manual strokes normally leave alpha unchanged. Only copy the full plane
+    // on the first changed pixel so earlier undo entries stay immutable.
+    let alpha = master.aiAlpha ?? new Uint8Array(master.width * master.height).fill(255);
     for (let y = 0; y < copyH; y++) {
       const mRow = (rect.y + y) * master.width + rect.x;
       const sRow = y * sub.width;
       for (let x = 0; x < copyW; x++) {
-        master.aiAlpha[mRow + x] = sub.aiAlpha[sRow + x];
+        const value = sub.aiAlpha[sRow + x];
+        if (alpha[mRow + x] === value) continue;
+        if (alpha === master.aiAlpha) alpha = alpha.slice();
+        alpha[mRow + x] = value;
       }
     }
+    master.aiAlpha = alpha;
   } else {
     master.aiAlpha = null;
   }

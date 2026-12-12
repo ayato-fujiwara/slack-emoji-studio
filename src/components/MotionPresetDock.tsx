@@ -107,7 +107,7 @@ export function MotionPresetDock({
         <span className="text-[10px] font-bold tracking-[0.08em] text-[#9CA3AF] uppercase">
           モーション一覧
         </span>
-        <span className="font-mono text-[10px] tabular-nums text-[#6B7280]">
+        <span className="font-mono text-[10px] tabular-nums text-[#9CA3AF]">
           {visiblePresets.length}
         </span>
       </div>

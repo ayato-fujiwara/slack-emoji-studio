@@ -1,7 +1,45 @@
-import type { BlendMode, Layer } from 'ag-psd';
+import type { BlendMode, Layer, Psd } from 'ag-psd';
 import type { LoadedMedia, PsdLayerItem } from '../../types/emoji';
 
 export const PSD_MAX_DIMENSION = 1536;
+const PSD_MAX_RAW_DIMENSION = 16_384;
+const PSD_MAX_RGBA_PIXELS = 100_000_000;
+
+// ag-psd decodes layers at full resolution before Studio can downscale them.
+// Apply the existing pixel budget to the composite, all layers and masks.
+export function assertPsdDecodeBudget(psd: Psd): void {
+  const { width, height } = psd;
+  if (
+    width <= 0 || height <= 0 ||
+    width > PSD_MAX_RAW_DIMENSION || height > PSD_MAX_RAW_DIMENSION ||
+    width * height > PSD_MAX_RGBA_PIXELS
+  ) {
+    throw new Error(
+      'PSDファイルの解像度が大きすぎるため読み込めません。縮小して書き出してから再度お試しください。',
+    );
+  }
+
+  const bytesPerChannel = Math.max(1, (psd.bitsPerChannel ?? 8) / 8);
+  let pixels = width * height;
+  const pending = [...(psd.children ?? [])];
+  while (pending.length) {
+    const layer = pending.pop()!;
+    if (layer.children) pending.push(...layer.children);
+    for (const bounds of [layer, layer.mask, layer.realMask]) {
+      if (!bounds) continue;
+      const w = (bounds.right ?? 0) - (bounds.left ?? 0);
+      const h = (bounds.bottom ?? 0) - (bounds.top ?? 0);
+      if (w <= 0 || h <= 0) continue;
+      if (w > PSD_MAX_RAW_DIMENSION || h > PSD_MAX_RAW_DIMENSION) {
+        throw new Error('PSDのレイヤーまたはマスクが大きすぎます。縮小してから再度お試しください。');
+      }
+      pixels += w * h;
+    }
+  }
+  if (pixels * bytesPerChannel > PSD_MAX_RGBA_PIXELS) {
+    throw new Error('PSDの展開サイズが大きすぎます。レイヤーを統合するか、縮小してから再度お試しください。');
+  }
+}
 
 export function computeNormalizedPsdBounds(
   rawWidth: number,
@@ -257,18 +295,13 @@ export async function loadPsdBuffer(
   baseName: string,
 ): Promise<LoadedMedia> {
   const { readPsd } = await import('ag-psd');
-  const psd = readPsd(buffer);
-  if (
-    psd.width <= 0 ||
-    psd.height <= 0 ||
-    psd.width > 16384 ||
-    psd.height > 16384 ||
-    psd.width * psd.height > 100_000_000
-  ) {
-    throw new Error(
-      'PSDファイルの解像度が大きすぎるため読み込めません。縮小して書き出してから再度お試しください。',
-    );
-  }
+  const options = { skipThumbnail: true, skipLinkedFilesData: true };
+  assertPsdDecodeBudget(readPsd(buffer, {
+    ...options,
+    skipLayerImageData: true,
+    skipCompositeImageData: true,
+  }));
+  const psd = readPsd(buffer, options);
   const { width, height, scale } = computeNormalizedPsdBounds(
     psd.width,
     psd.height,

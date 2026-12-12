@@ -14,59 +14,52 @@ export interface DecodedGifPlayback {
   totalDurationMs: number;
 }
 
-/**
- * Decodes an encoded GIF byte array into full composited RGBA frames with timing intervals
- * (pure Uint8ClampedArray implementation supporting disposal 0/1/2/3 without DOM Canvas).
- */
-export function decodeGifForPlayback(bytes: Uint8Array): DecodedGifPlayback {
-  const reader = new GifReader(bytes);
-  const width = reader.width;
-  const height = reader.height;
-  const numFrames = reader.numFrames();
-  const pixelBytes = width * height * 4;
-
-  const comp = new Uint8ClampedArray(pixelBytes);
-  const prevBackup = new Uint8ClampedArray(pixelBytes);
-  const frames: DecodedGifFrame[] = [];
-  let cursorMs = 0;
-
-  for (let i = 0; i < numFrames; i++) {
+/** The caller can copy or downsample the shared buffer before disposal. */
+export function forEachGifFrame(
+  reader: GifReader,
+  comp: Uint8ClampedArray,
+  onFrame: (index: number, delayMs: number) => void,
+): void {
+  const { width, height } = reader;
+  let prevBackup: Uint8ClampedArray | undefined;
+  for (let i = 0; i < reader.numFrames(); i++) {
     const info = reader.frameInfo(i);
+    if (!info.width || !info.height ||
+        info.x + info.width > width || info.y + info.height > height) {
+      throw new Error('GIFフレームの範囲が不正です。画像を再書き出ししてください。');
+    }
     if (info.disposal === 3) {
+      prevBackup ??= new Uint8ClampedArray(comp.length);
       prevBackup.set(comp);
     }
 
     reader.decodeAndBlitFrameRGBA(i, comp);
-
     const rawMs = info.delay * 10;
-    const delayMs = rawMs <= 10 ? 50 : Math.max(20, rawMs);
-    const startMs = cursorMs;
-    const endMs = startMs + delayMs;
-    cursorMs = endMs;
-
-    frames.push({
-      rgba: new Uint8ClampedArray(comp),
-      delayMs,
-      startMs,
-      endMs,
-    });
+    onFrame(i, rawMs <= 10 ? 50 : rawMs);
 
     if (info.disposal === 2) {
-      const x0 = Math.max(0, info.x);
-      const y0 = Math.max(0, info.y);
-      const x1 = Math.min(width, info.x + info.width);
-      const y1 = Math.min(height, info.y + info.height);
-      for (let y = y0; y < y1; y++) {
-        let rowStart = (y * width + x0) * 4;
-        const rowEnd = (y * width + x1) * 4;
-        while (rowStart < rowEnd) {
-          comp[rowStart++] = 0;
-        }
+      for (let y = info.y; y < info.y + info.height; y++) {
+        const start = (y * width + info.x) * 4;
+        comp.fill(0, start, start + info.width * 4);
       }
-    } else if (info.disposal === 3) {
+    } else if (info.disposal === 3 && prevBackup) {
       comp.set(prevBackup);
     }
   }
+}
+
+/** Retain every composited frame for the small, already-encoded output preview. */
+export function decodeGifForPlayback(bytes: Uint8Array): DecodedGifPlayback {
+  const reader = new GifReader(bytes);
+  const { width, height } = reader;
+  const comp = new Uint8ClampedArray(width * height * 4);
+  const frames: DecodedGifFrame[] = [];
+  let cursorMs = 0;
+  forEachGifFrame(reader, comp, (_, delayMs) => {
+    const startMs = cursorMs;
+    cursorMs += delayMs;
+    frames.push({ rgba: comp.slice(), delayMs, startMs, endMs: cursorMs });
+  });
 
   return {
     width,

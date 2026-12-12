@@ -1,4 +1,4 @@
-import { GifReader } from 'omggif';
+import { GifReader, GifWriter } from 'omggif';
 import { describe, expect, it } from 'vitest';
 import {
   decodeGifForPlayback,
@@ -13,6 +13,7 @@ import {
   sampleOriginalFrameIndices,
 } from '../lib/export/gifEncoder';
 import {
+  isUnderSlackByteLimit,
   SLACK_EMOJI_MAX_BYTES,
   SLACK_EMOJI_MAX_FRAMES,
   verifyGifBytes,
@@ -41,6 +42,46 @@ function makeSyntheticCircleFrame(
 }
 
 describe('GIF89a encoder & Slack 128KB verifier', () => {
+  it('rejects the exact 128 KiB boundary, missing trailer and incorrect dimensions', () => {
+    const bytes = encodeFramesToGifBytes({
+      width: 128, height: 128,
+      framesRgba: [makeSyntheticCircleFrame(128, 64, 64, 18, [95, 145, 185])],
+      delaysMs: [100], maxColors: 32, perFramePalette: false, dither: false,
+    });
+    const padded = new Uint8Array(SLACK_EMOJI_MAX_BYTES);
+    padded.set(bytes);
+    expect(verifyGifBytes(padded).underSlackLimit).toBe(false);
+    expect(verifyGifBytes(bytes.subarray(0, -1)).underSlackLimit).toBe(false);
+    const wide = bytes.slice();
+    wide[6] = 129;
+    expect(verifyGifBytes(wide).underSlackLimit).toBe(false);
+    expect(isUnderSlackByteLimit(131_071)).toBe(true);
+    expect(isUnderSlackByteLimit(131_072)).toBe(false);
+    expect(isUnderSlackByteLimit(0)).toBe(false);
+  });
+
+  it('uses image blocks rather than graphic control extensions to count frames', () => {
+    const first = makeSyntheticCircleFrame(128, 24, 64, 18, [95, 145, 185]);
+    const second = makeSyntheticCircleFrame(128, 80, 64, 18, [95, 145, 185]);
+    const bytes = encodeFramesToGifBytes({
+      width: 128, height: 128, framesRgba: [first, second], delaysMs: [50, 50],
+      maxColors: 32, perFramePalette: false, dither: false,
+    });
+    const end = new GifReader(bytes).frameInfo(0);
+    const offset = end.data_offset + end.data_length;
+    const noSecondControl = new Uint8Array([...bytes.slice(0, offset), ...bytes.slice(offset + 8)]);
+    expect(verifyGifBytes(noSecondControl).frameCount).toBe(2);
+    expect(verifyGifBytes(noSecondControl).underSlackLimit).toBe(false);
+  });
+
+  it('rejects a merged source delay that would wrap a 16-bit GIF delay to 30ms', () => {
+    expect(() => encodeFramesToGifBytes({
+      width: 128, height: 128,
+      framesRgba: [makeSyntheticCircleFrame(128, 64, 64, 18, [95, 145, 185])],
+      delaysMs: [655_390], maxColors: 32, perFramePalette: false, dither: false,
+    })).toThrow(/表示時間が長すぎます/);
+  });
+
   it('encodes transparent 128x128 GIF89a with disposal=2, loop=0, and >=2cs delays', () => {
     const frames: Uint8ClampedArray[] = [];
     const delays: number[] = [];
@@ -119,7 +160,7 @@ describe('GIF89a encoder & Slack 128KB verifier', () => {
     });
 
     expect(result.wasOptimized).toBe(true);
-    expect(result.bytes.length).toBeLessThanOrEqual(SLACK_EMOJI_MAX_BYTES);
+    expect(result.bytes.length).toBeLessThan(SLACK_EMOJI_MAX_BYTES);
     const verified = verifyGifBytes(result.bytes);
     expect(verified.valid).toBe(true);
     expect(verified.underSlackLimit).toBe(true);
@@ -139,7 +180,10 @@ describe('GIF89a encoder & Slack 128KB verifier', () => {
     const samples = sampleOriginalFrameIndices(17, 12);
     expect(samples.length).toBe(12);
     expect(samples[0].index).toBe(0);
+    expect(samples.at(-1)?.index).toBe(16);
     expect(samples[samples.length - 1].nextIndex).toBe(17);
+    expect(sampleOriginalFrameIndices(51, 50).at(-1)?.index).toBe(50);
+    expect(sampleOriginalFrameIndices(17, 1)).toEqual([{ index: 0, nextIndex: 17 }]);
 
     // Strictly increasing indices and contiguous delay partition summing to 17
     let covered = 0;
@@ -153,7 +197,24 @@ describe('GIF89a encoder & Slack 128KB verifier', () => {
     expect(covered).toBe(17);
   });
 
-  it('converges strictly <= 128KB even on high-entropy noise and never inflates <6 initial frames', () => {
+  it('composites partial frames and applies restore-previous and clear-rect disposal', () => {
+    const bytes = new Uint8Array(1024);
+    const writer = new GifWriter(bytes, 3, 1, { palette: [0, 0xff0000] });
+    writer.addFrame(0, 0, 1, 1, [1], { delay: 10, disposal: 1 });
+    writer.addFrame(1, 0, 1, 1, [1], { delay: 20, disposal: 3 });
+    writer.addFrame(2, 0, 1, 1, [1], { delay: 30, disposal: 2 });
+    writer.addFrame(0, 0, 1, 1, [0], { delay: 40, transparent: 0 });
+    const playback = decodeGifForPlayback(bytes.slice(0, writer.end()));
+    expect(playback.totalDurationMs).toBe(1000);
+    expect(playback.frames.map(({ rgba }) => [rgba[3], rgba[7], rgba[11]])).toEqual([
+      [255, 0, 0],
+      [255, 255, 0],
+      [255, 0, 255],
+      [255, 0, 0],
+    ]);
+  });
+
+  it('converges below 128KB even on high-entropy noise and never inflates <6 initial frames', () => {
     // Pseudo-random per-frame high-entropy pattern
     let seed = 1337;
     const nextByte = () => {
@@ -198,7 +259,7 @@ describe('GIF89a encoder & Slack 128KB verifier', () => {
     });
 
     expect(result.frameCount).toBeLessThanOrEqual(5);
-    expect(result.bytes.length).toBeLessThanOrEqual(SLACK_EMOJI_MAX_BYTES);
+    expect(result.bytes.length).toBeLessThan(SLACK_EMOJI_MAX_BYTES);
     expect(verifyGifBytes(result.bytes).underSlackLimit).toBe(true);
   });
 

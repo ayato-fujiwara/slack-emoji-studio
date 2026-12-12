@@ -4,6 +4,12 @@ import { applyHueShiftRgba, binarizeAlphaForGif } from '../processing/imageEffec
 import type { PreparedSource } from '../processing/preprocess';
 import { getAnimationMeta } from './registry';
 
+export type RenderSource = Omit<PreparedSource, 'canvas'> & {
+  canvas: HTMLCanvasElement | ImageBitmap;
+};
+export type RenderCanvas = HTMLCanvasElement | OffscreenCanvas;
+type RenderContext = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
+
 export interface SparkleStar {
   xNorm: number; // -0.5..0.5 relative to outputSize
   yNorm: number;
@@ -237,7 +243,7 @@ export function computeAnimationFrameState(
 }
 
 function drawFourPointStar(
-  ctx: CanvasRenderingContext2D,
+  ctx: RenderContext,
   cx: number,
   cy: number,
   outerR: number,
@@ -263,7 +269,8 @@ function drawFourPointStar(
   ctx.restore();
 }
 
-function makeCanvas(width: number, height: number): HTMLCanvasElement {
+function makeCanvas(width: number, height: number): RenderCanvas {
+  if (typeof document === 'undefined') return new OffscreenCanvas(width, height);
   const c = document.createElement('canvas');
   c.width = width;
   c.height = height;
@@ -276,7 +283,7 @@ function makeCanvas(width: number, height: number): HTMLCanvasElement {
  * 1-bit alpha binarization when preparing frames for GIF89a export.
  */
 export function renderEmojiFrame(
-  prepared: PreparedSource,
+  prepared: RenderSource,
   settings: EditorSettings,
   progress01: number,
   options: {
@@ -285,7 +292,7 @@ export function renderEmojiFrame(
     quantizeStep?: number;
     originalFrameIndex?: number;
   } = {},
-): HTMLCanvasElement {
+): RenderCanvas {
   const outputSize = options.outputSize ?? 128;
   const forGif = options.forGif ?? false;
   const quantizeStep = options.quantizeStep ?? 1;
@@ -326,7 +333,7 @@ export function renderEmojiFrame(
   const renderSize = outputSize * ssFactor;
   const hiCanvas = makeCanvas(renderSize, renderSize);
   const hiCtx = hiCanvas.getContext('2d', { willReadFrequently: true });
-  if (!hiCtx) return makeCanvas(outputSize, outputSize);
+  if (!hiCtx) throw new Error('描画用のメモリを確保できませんでした。');
 
   const animState = computeAnimationFrameState(
     settings.animation,
@@ -367,8 +374,8 @@ export function renderEmojiFrame(
   const baseRotRad = (settings.baseRotationDeg * Math.PI) / 180;
 
   const drawSubject = (
-    ctx: CanvasRenderingContext2D,
-    srcCanvas: HTMLCanvasElement,
+    ctx: RenderContext,
+    srcCanvas: CanvasImageSource,
     extraTx = 0,
     alpha = 1,
   ) => {
@@ -440,7 +447,7 @@ export function renderEmojiFrame(
   }
 
   // Downsample to outputSize x outputSize
-  let outCanvas: HTMLCanvasElement;
+  let outCanvas: RenderCanvas;
   if (ssFactor > 1) {
     outCanvas = makeCanvas(outputSize, outputSize);
     const outCtx = outCanvas.getContext('2d', { willReadFrequently: true });

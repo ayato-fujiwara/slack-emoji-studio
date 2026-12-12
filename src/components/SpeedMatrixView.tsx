@@ -1,5 +1,5 @@
 import { AlertCircle, Check, Download, Package, Sliders, X } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   getAnimationMeta,
   normalizeSlackShortcode,
@@ -10,7 +10,8 @@ import {
   drawMotionTileFrame,
   prepareThumbnailSprite,
 } from '../lib/animations/thumbnailPreview';
-import { exportAnimatedGif } from '../lib/export/gifEncoder';
+import { encodeGifBatch, encodeGifPreview, yieldToUiFrame } from '../lib/export/gifBatch';
+import { outputProblem } from '../lib/export/outputCheck';
 import { createZipBlob, triggerDownload } from '../lib/export/zipExporter';
 import type { PreparedSource } from '../lib/processing/preprocess';
 import type {
@@ -24,6 +25,8 @@ import type {
 interface SpeedMatrixViewProps {
   media: LoadedMedia;
   prepared: PreparedSource;
+  processing: boolean;
+  onBusyChange: (busy: boolean) => void;
   settings: EditorSettings;
   previewTheme: PreviewTheme;
   onChangeTheme: (theme: PreviewTheme) => void;
@@ -31,19 +34,11 @@ interface SpeedMatrixViewProps {
   onExportComplete?: (info: ExportCompleteInfo) => void;
 }
 
-function yieldToUiFrame(): Promise<void> {
-  return new Promise((resolve) => {
-    if (typeof requestAnimationFrame === 'function') {
-      requestAnimationFrame(() => window.setTimeout(resolve, 0));
-    } else {
-      window.setTimeout(resolve, 0);
-    }
-  });
-}
-
 export function SpeedMatrixView({
   media,
   prepared,
+  processing,
+  onBusyChange,
   settings,
   previewTheme,
   onChangeTheme,
@@ -61,12 +56,24 @@ export function SpeedMatrixView({
   } | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
 
-  const busyLockRef = useRef(false);
-  const cancelZipRef = useRef(false);
+  const pending = useRef<AbortController | null>(null);
   const canvas128Ref = useRef<Map<string, HTMLCanvasElement>>(new Map());
   const canvas32Ref = useRef<Map<string, HTMLCanvasElement>>(new Map());
 
   const isSourceEmpty = Boolean(prepared.bbox.isEmpty);
+  const busy = busyId !== null || zipBusy;
+  const disabled = processing || busy || isSourceEmpty;
+
+  // A queued export must not outlive the source, the view or its settings.
+  useLayoutEffect(() => {
+    return () => { pending.current?.abort(); };
+  }, [prepared, settings, processing]);
+
+  useLayoutEffect(() => {
+    if (!busy) return;
+    onBusyChange(true);
+    return () => onBusyChange(false);
+  }, [busy, onBusyChange]);
 
   const targetAnim: AnimationId =
     settings.animation === 'static' || settings.animation === 'original'
@@ -125,29 +132,25 @@ export function SpeedMatrixView({
     );
 
   const downloadOne = async (durationSec: number, id: string) => {
-    if (busyLockRef.current || isSourceEmpty) return;
-    busyLockRef.current = true;
+    if (pending.current || disabled) return;
+    const controller = new AbortController();
+    pending.current = controller;
     setBusyId(id);
     setExportError(null);
     try {
       await yieldToUiFrame();
+      if (controller.signal.aborted) return;
       const shortcode = normalizeSlackShortcode(buildPresetName(durationSec));
-      const res = exportAnimatedGif(prepared, {
+      const res = await encodeGifPreview(prepared, {
         ...settings,
         animation: targetAnim,
         durationSec,
         emojiName: shortcode,
-      });
-      if (!res.hasVisibleContent) {
+      }, controller.signal);
+      const problem = outputProblem(res);
+      if (problem) {
         URL.revokeObjectURL(res.url);
-        setExportError('可視ピクセルが空のためGIFを書き出せませんでした。');
-        return;
-      }
-      if (!res.verification.underSlackLimit) {
-        URL.revokeObjectURL(res.url);
-        setExportError(
-          `Slack上限（128KB以下・50フレーム以下）を満たせませんでした（${Math.round(res.bytes.length / 1024)}KB / ${res.frameCount}f）。`,
-        );
+        setExportError(problem);
         return;
       }
       triggerDownload(res.url, res.fileName);
@@ -158,49 +161,36 @@ export function SpeedMatrixView({
         shortcode,
       });
     } catch (err) {
+      if (controller.signal.aborted) return;
       setExportError(
         err instanceof Error ? err.message : 'GIFの書き出しに失敗しました。',
       );
     } finally {
-      busyLockRef.current = false;
+      pending.current = null;
       setBusyId(null);
     }
   };
 
   const downloadZip = async () => {
     const chosen = SPEED_PRESETS.filter((s) => selectedIds.includes(s.id));
-    if (chosen.length === 0 || busyLockRef.current || isSourceEmpty) return;
-    busyLockRef.current = true;
-    cancelZipRef.current = false;
+    if (chosen.length === 0 || pending.current || disabled) return;
+    const controller = new AbortController();
+    pending.current = controller;
     setZipBusy(true);
     setExportError(null);
     setZipProgress({ current: 0, total: chosen.length });
     try {
       const base = media.baseName || 'custom_emoji';
-      const entries: { fileName: string; bytes: Uint8Array }[] = [];
-      for (let i = 0; i < chosen.length; i++) {
-        await yieldToUiFrame();
-        if (cancelZipRef.current) {
-          return;
-        }
-        const sp = chosen[i];
-        const res = exportAnimatedGif(prepared, {
-          ...settings,
-          animation: targetAnim,
-          durationSec: sp.durationSec,
-          emojiName: buildPresetName(sp.durationSec),
-        });
-        URL.revokeObjectURL(res.url);
-        if (!res.hasVisibleContent || !res.verification.underSlackLimit) {
-          setExportError(
-            `${sp.label} (${sp.tag}) の出力がSlack基準を満たせなかったためZIP書き出しを中止しました。`,
-          );
-          return;
-        }
-        entries.push({ fileName: res.fileName, bytes: res.bytes });
-        setZipProgress({ current: i + 1, total: chosen.length });
-      }
-      if (cancelZipRef.current) return;
+      const jobs = chosen.map(sp => ({
+        ...settings,
+        animation: targetAnim,
+        durationSec: sp.durationSec,
+        emojiName: buildPresetName(sp.durationSec),
+      }));
+      const entries = await encodeGifBatch(prepared, jobs, controller.signal, current =>
+        setZipProgress({ current, total: jobs.length }),
+      );
+      if (controller.signal.aborted) return;
       const zipFileName = `${base}_${targetAnim}_speeds.zip`;
       const blob = createZipBlob(entries);
       triggerDownload(blob, zipFileName);
@@ -210,12 +200,12 @@ export function SpeedMatrixView({
         shortcode: normalizeSlackShortcode(buildPresetName(chosen[0].durationSec)),
       });
     } catch (err) {
+      if (controller.signal.aborted) return;
       setExportError(
         err instanceof Error ? err.message : 'ZIPの書き出しに失敗しました。',
       );
     } finally {
-      busyLockRef.current = false;
-      cancelZipRef.current = false;
+      pending.current = null;
       setZipBusy(false);
       setZipProgress(null);
     }
@@ -272,6 +262,7 @@ export function SpeedMatrixView({
 
             <button
               type="button"
+              disabled={busy}
               onClick={() =>
                 setSelectedIds(
                   selectedIds.length === SPEED_PRESETS.length
@@ -287,7 +278,7 @@ export function SpeedMatrixView({
             <button
               type="button"
               onClick={downloadZip}
-              disabled={selectedIds.length === 0 || zipBusy || isSourceEmpty}
+              disabled={selectedIds.length === 0 || disabled}
               className="inline-flex h-7 items-center gap-1.5 rounded-[2px] bg-[#2563EB] px-3 text-[11px] font-semibold text-white hover:bg-[#3B82F6] disabled:opacity-40"
             >
               <Package className="h-3.5 w-3.5" />
@@ -302,7 +293,7 @@ export function SpeedMatrixView({
               <button
                 type="button"
                 onClick={() => {
-                  cancelZipRef.current = true;
+                  pending.current?.abort();
                 }}
                 className="h-7 rounded-[2px] border border-[#7F1D1D] bg-[#2A1215] px-2.5 text-[11px] font-medium text-[#FCA5A5] hover:bg-[#451A1F]"
               >
@@ -361,6 +352,8 @@ export function SpeedMatrixView({
                   <button
                     type="button"
                     onClick={() => toggleSelect(sp.id)}
+                    disabled={busy}
+                    aria-pressed={checked}
                     aria-label={`${sp.label} をZIP対象に選択`}
                     className={`flex h-5 w-5 items-center justify-center rounded-[2px] border ${
                       checked
@@ -387,7 +380,7 @@ export function SpeedMatrixView({
                         className="h-32 w-32"
                       />
                     </div>
-                    <span className="font-mono text-[10px] text-[#6B7280]">
+                    <span className="font-mono text-[10px] text-[#9CA3AF]">
                       128×128
                     </span>
                   </div>
@@ -406,7 +399,7 @@ export function SpeedMatrixView({
                         className="h-8 w-8"
                       />
                     </div>
-                    <span className="font-mono text-[10px] text-[#6B7280]">
+                    <span className="font-mono text-[10px] text-[#9CA3AF]">
                       32px
                     </span>
                   </div>
@@ -428,7 +421,7 @@ export function SpeedMatrixView({
                   <button
                     type="button"
                     onClick={() => downloadOne(sp.durationSec, sp.id)}
-                    disabled={busyId === sp.id || zipBusy || isSourceEmpty}
+                    disabled={disabled}
                     className="inline-flex h-7 items-center gap-1 rounded-[2px] bg-[#2563EB] px-3 text-[11px] font-semibold text-white hover:bg-[#3B82F6] disabled:opacity-40"
                   >
                     <Download className="h-3 w-3" />

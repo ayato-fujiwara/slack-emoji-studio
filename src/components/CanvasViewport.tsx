@@ -276,7 +276,7 @@ export function CanvasViewport({
   useEffect(() => {
     if (!prepared) return;
 
-    let frameCanvas: HTMLCanvasElement;
+    let frameCanvas: CanvasImageSource;
     if (isEncodedGifView && decodedGif && decodedGif.frames.length > 0) {
       const fIdx = Math.min(currentFrameIdx, decodedGif.frames.length - 1);
       const frame = decodedGif.frames[fIdx];
@@ -398,7 +398,7 @@ export function CanvasViewport({
             <div className="text-sm font-semibold text-[#F3F4F6]">
               画像ファイルをドロップ または ⌘V で貼り付け
             </div>
-            <div className="mt-2 font-mono text-[10px] tracking-[0.06em] text-[#6B7280]">
+            <div className="mt-2 font-mono text-[10px] tracking-[0.06em] text-[#9CA3AF]">
               AI · PSD · PNG · JPG · HEIC · GIF · SVG · WEBP · PDF
             </div>
 
@@ -412,7 +412,7 @@ export function CanvasViewport({
                 ファイルを開く…
               </button>
 
-              <div className="flex w-full items-center gap-2 text-[10px] text-[#525866]">
+              <div className="flex w-full items-center gap-2 text-[10px] text-[#9CA3AF]">
                 <div className="h-px flex-1 bg-[#22252B]" />
                 <span>または</span>
                 <div className="h-px flex-1 bg-[#22252B]" />
@@ -591,6 +591,7 @@ export function CanvasViewport({
           <button
             type="button"
             onClick={onOpenCropEditor}
+            data-editor-trigger="crop"
             title="元画像の使いたい範囲だけを切り出します"
             className="inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 font-medium text-[#9CA3AF] transition hover:bg-[#1E2128] hover:text-white"
           >
@@ -620,6 +621,7 @@ export function CanvasViewport({
           <button
             type="button"
             onClick={onOpenMaskBrush}
+            data-editor-trigger="mask"
             title="切り抜きエディタ（自動選択・なげなわ・矩形・ブラシ）"
             className="inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 font-medium text-[#9CA3AF] transition hover:bg-[#1E2128] hover:text-white"
           >
@@ -820,7 +822,7 @@ export function CanvasViewport({
                 type="button"
                 onClick={() => setDismissedHintMedia(media)}
                 aria-label="ヒントを閉じる"
-                className="inline-flex h-5 w-5 items-center justify-center rounded-[2px] text-[#6B7280] hover:bg-[#1E2128] hover:text-[#D1D5DB]"
+                className="inline-flex h-5 w-5 items-center justify-center rounded-[2px] text-[#9CA3AF] hover:bg-[#1E2128] hover:text-[#D1D5DB]"
               >
                 <X className="h-3 w-3" />
               </button>
@@ -859,7 +861,7 @@ export function CanvasViewport({
                   />
                 )}
               </div>
-              <span className="font-mono text-[10px] text-[#6B7280]">
+              <span className="font-mono text-[10px] text-[#9CA3AF]">
                 SLACK DARK #1A1D21
               </span>
             </div>
@@ -887,7 +889,7 @@ export function CanvasViewport({
                   />
                 )}
               </div>
-              <span className="font-mono text-[10px] text-[#6B7280]">
+              <span className="font-mono text-[10px] text-[#9CA3AF]">
                 SLACK LIGHT #FFFFFF
               </span>
             </div>
@@ -935,7 +937,7 @@ export function CanvasViewport({
         )}
 
         {/* Canvas HUD */}
-        <div className="mt-3 flex w-full max-w-xl items-center justify-between font-mono text-[10px] text-[#6B7280]">
+        <div className="mt-3 flex w-full max-w-xl items-center justify-between font-mono text-[10px] text-[#9CA3AF]">
           <span className="tabular-nums">
             128×128 PX · SCALE {Math.round(settings.scale * 100)}% · X:{settings.offsetX}{' '}
             Y:{settings.offsetY}
@@ -954,7 +956,7 @@ export function CanvasViewport({
         <div className="flex items-center gap-3">
           {/* Slack Dark Swatches */}
           <div className="flex items-center gap-2 border border-[#26292E] bg-[#1A1D21] px-2.5 py-1.5">
-            <span className="font-mono text-[9px] font-semibold tracking-wider text-[#6B7280] uppercase">
+            <span className="font-mono text-[10px] font-semibold tracking-wider text-[#9CA3AF] uppercase">
               Dark
             </span>
             <canvas
@@ -1003,7 +1005,7 @@ export function CanvasViewport({
 
           {/* Slack Light Swatches */}
           <div className="flex items-center gap-2 border border-[#D1D5DB] bg-[#FFFFFF] px-2.5 py-1.5">
-            <span className="font-mono text-[9px] font-semibold tracking-wider text-[#6B7280] uppercase">
+            <span className="font-mono text-[10px] font-semibold tracking-wider text-[#4B5563] uppercase">
               Light
             </span>
             <canvas
@@ -1051,7 +1053,7 @@ export function CanvasViewport({
           </div>
         </div>
 
-        <div className="hidden items-center gap-2 font-mono text-[10px] text-[#6B7280] xl:flex">
+        <div className="hidden items-center gap-2 font-mono text-[10px] text-[#9CA3AF] xl:flex">
           <span className="text-[#9CA3AF]">:{settings.emojiName}:</span>
           <span>·</span>
           <span>

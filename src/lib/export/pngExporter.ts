@@ -21,14 +21,12 @@ export async function exportStaticPng(
     forGif: false,
   });
 
+  if (!('toBlob' in canvas)) throw new Error('PNGの出力にはブラウザ画面が必要です。');
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  let borderClipPixels = 0;
-  let hasVisibleContent = !prepared.bbox.isEmpty;
-  if (ctx) {
-    const imgData = ctx.getImageData(0, 0, 128, 128);
-    borderClipPixels = countBorderClipPixels(imgData.data, 128, 128, 8);
-    hasVisibleContent = hasVisiblePixels(imgData.data, 8);
-  }
+  if (!ctx) throw new Error('PNGの取得に失敗しました。再試行してください。');
+  const imgData = ctx.getImageData(0, 0, 128, 128);
+  const borderClipPixels = countBorderClipPixels(imgData.data, 128, 128, 8);
+  const hasVisibleContent = hasVisiblePixels(imgData.data, 8);
 
   const blob = await new Promise<Blob>((resolve, reject) => {
     canvas.toBlob((b) => {

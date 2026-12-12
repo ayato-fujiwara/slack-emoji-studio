@@ -1,8 +1,12 @@
 import type { GifBinaryVerification } from '../../types/emoji';
 
-export const SLACK_EMOJI_MAX_BYTES = 131_072; // 128 KB
+export const SLACK_EMOJI_MAX_BYTES = 131_072; // Exclusive upper bound (128 KiB)
 export const SLACK_EMOJI_SAFE_TARGET_BYTES = 128_000;
 export const SLACK_EMOJI_MAX_FRAMES = 50;
+
+export function isUnderSlackByteLimit(byteSize: number): boolean {
+  return byteSize > 0 && byteSize < SLACK_EMOJI_MAX_BYTES;
+}
 
 /**
  * Inspects raw GIF89a binary bytes directly to verify Slack compatibility:
@@ -43,6 +47,9 @@ export function verifyGifBytes(bytes: Uint8Array): GifBinaryVerification {
   const transparentFlags: number[] = [];
   const delaysCs: number[] = [];
   let loopCount: number | null = null;
+  let frameCount = 0;
+  let hasTrailer = false;
+  let controlsMatch = true;
 
   // Walk GIF blocks carefully so LZW payload bytes cannot be misidentified as GCE markers
   let p = 13;
@@ -63,6 +70,7 @@ export function verifyGifBytes(bytes: Uint8Array): GifBinaryVerification {
   while (p < bytes.length) {
     const introducer = bytes[p++];
     if (introducer === 0x3b) {
+      hasTrailer = true;
       break; // Trailer
     } else if (introducer === 0x21) {
       if (p >= bytes.length) break;
@@ -70,17 +78,15 @@ export function verifyGifBytes(bytes: Uint8Array): GifBinaryVerification {
       if (label === 0xf9) {
         // Graphic Control Extension (fixed 4-byte block + 0x00 terminator)
         const blockSize = bytes[p++];
-        if (blockSize === 4 && p + 4 < bytes.length) {
+        if (blockSize === 4 && bytes[p + 4] === 0) {
           const gcePacked = bytes[p];
           disposals.push((gcePacked >> 2) & 0x07);
           transparentFlags.push(gcePacked & 0x01);
           const delayCs = bytes[p + 1] | (bytes[p + 2] << 8);
           delaysCs.push(delayCs);
-          p += 4;
-          if (bytes[p] === 0) p++;
+          p += 5;
         } else {
-          p += blockSize;
-          skipSubBlocks();
+          break;
         }
       } else if (label === 0xff) {
         // Application Extension
@@ -107,6 +113,9 @@ export function verifyGifBytes(bytes: Uint8Array): GifBinaryVerification {
     } else if (introducer === 0x2c) {
       // Image Descriptor (9 bytes)
       if (p + 9 > bytes.length) break;
+      frameCount++;
+      // The Studio encoder writes one graphic control extension before each image.
+      if (disposals.length !== frameCount) controlsMatch = false;
       const imgPacked = bytes[p + 8];
       p += 9;
       if ((imgPacked & 0x80) !== 0) {
@@ -122,20 +131,26 @@ export function verifyGifBytes(bytes: Uint8Array): GifBinaryVerification {
     }
   }
 
-  const underFrameLimit =
-    disposals.length > 0 && disposals.length <= SLACK_EMOJI_MAX_FRAMES;
+  const valid = validHeader && hasTrailer && frameCount > 0;
+  const underFrameLimit = frameCount > 0 && frameCount <= SLACK_EMOJI_MAX_FRAMES;
+  const underSlackLimit =
+    valid && underFrameLimit && isUnderSlackByteLimit(bytes.length) &&
+    width === 128 && height === 128 && loopCount === 0 &&
+    controlsMatch && disposals.length === frameCount &&
+    disposals.every((d) => d === 2) && transparentFlags.every((t) => t === 1) &&
+    delaysCs.every((d) => d >= 2);
 
   return {
-    valid: validHeader && disposals.length > 0,
+    valid,
     width,
     height,
-    frameCount: disposals.length,
+    frameCount,
     disposals,
     transparentFlags,
     delaysCs,
     loopCount,
     byteSize: bytes.length,
     underFrameLimit,
-    underSlackLimit: bytes.length <= SLACK_EMOJI_MAX_BYTES && underFrameLimit,
+    underSlackLimit,
   };
 }

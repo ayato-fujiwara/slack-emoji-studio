@@ -564,7 +564,8 @@ export function prepareMediaSource(
     const unionBBox = computeUnionAlphaBBox(frameBBoxes, baseW, baseH);
 
     let finalCanvases = processedFrames;
-    if (!unionBBox.isEmpty && settings.autoTrim) {
+    if (!unionBBox.isEmpty && settings.autoTrim &&
+        (unionBBox.width < baseW || unionBBox.height < baseH)) {
       finalCanvases = processedFrames.map((src) => {
         const trimmed = document.createElement('canvas');
         trimmed.width = Math.max(1, unionBBox.width);

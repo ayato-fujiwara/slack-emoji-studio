@@ -1,5 +1,6 @@
 import { GifReader } from 'omggif';
 import type { LoadedMedia, SourceFrame } from '../../types/emoji';
+import { forEachGifFrame } from '../export/gifDecoder';
 import {
   sampleOriginalFrameIndices,
   type OriginalFrameSample,
@@ -91,69 +92,48 @@ export function loadGifBuffer(
   const numFrames = reader.numFrames();
   const plan = computeGifDecodePlan(width, height, numFrames);
 
-  const compCanvas = document.createElement('canvas');
-  compCanvas.width = width;
-  compCanvas.height = height;
-  const compCtx = compCanvas.getContext('2d', { willReadFrequently: true });
-  if (!compCtx) {
+  // Decode into a single mutable image. Only frames we actually keep need
+  // to reach a canvas, and only downscaling needs a full-size source canvas.
+  const image = new ImageData(width, height);
+  const source = plan.scale < 1 ? document.createElement('canvas') : null;
+  if (source) {
+    source.width = width;
+    source.height = height;
+  }
+  const sourceCtx = source?.getContext('2d', { willReadFrequently: true });
+  if (source && !sourceCtx) {
     throw new Error('Canvas 2D コンテキストの初期化に失敗しました。');
   }
-
-  const scratch = new Uint8ClampedArray(width * height * 4);
   const frames: SourceFrame[] = [];
-  let prevBackup: ImageData | null = null;
-  let sliceCursor = 0;
-
-  for (let i = 0; i < numFrames; i++) {
-    const info = reader.frameInfo(i);
-
-    if (info.disposal === 3) {
-      prevBackup = compCtx.getImageData(0, 0, width, height);
-    }
-
-    const current = compCtx.getImageData(0, 0, width, height);
-    scratch.set(current.data);
-    reader.decodeAndBlitFrameRGBA(i, scratch);
-
-    const nextImageData = new ImageData(new Uint8ClampedArray(scratch), width, height);
-    compCtx.putImageData(nextImageData, 0, 0);
-
-    // GIF delay is in centiseconds; clamp 0/1cs to 50ms/20ms browser safe minimum
-    const rawMs = info.delay * 10;
-    const delayMs = rawMs <= 10 ? 50 : Math.max(20, rawMs);
-
-    const activeSlice = plan.sampleSlices[sliceCursor];
-    if (activeSlice) {
-      if (i === activeSlice.index) {
-        const frameCanvas = document.createElement('canvas');
-        frameCanvas.width = plan.targetWidth;
-        frameCanvas.height = plan.targetHeight;
-        const fCtx = frameCanvas.getContext('2d', { willReadFrequently: true });
-        if (fCtx) {
-          fCtx.imageSmoothingEnabled = true;
-          fCtx.imageSmoothingQuality = 'high';
-          fCtx.drawImage(compCanvas, 0, 0, plan.targetWidth, plan.targetHeight);
-        }
-        frames.push({ canvas: frameCanvas, delayMs });
-      } else if (frames.length > 0) {
+  try {
+    forEachGifFrame(reader, image.data, (index, delayMs) => {
+      if (index !== plan.sampleSlices[frames.length]?.index) {
         frames[frames.length - 1].delayMs += delayMs;
+        return;
       }
-
-      if (i + 1 >= activeSlice.nextIndex) {
-        sliceCursor++;
+      const canvas = document.createElement('canvas');
+      canvas.width = plan.targetWidth;
+      canvas.height = plan.targetHeight;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) {
+        throw new Error('Canvas 2D コンテキストの初期化に失敗しました。');
       }
-    }
-
-    // Apply disposal after rendering this frame
-    if (info.disposal === 2) {
-      compCtx.clearRect(info.x, info.y, info.width, info.height);
-    } else if (info.disposal === 3 && prevBackup) {
-      compCtx.putImageData(prevBackup, 0, 0);
+      if (source && sourceCtx) {
+        sourceCtx.putImageData(image, 0, 0);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(source, 0, 0, plan.targetWidth, plan.targetHeight);
+      } else {
+        ctx.putImageData(image, 0, 0);
+      }
+      frames.push({ canvas, delayMs });
+    });
+  } finally {
+    if (source) {
+      source.width = 0;
+      source.height = 0;
     }
   }
-
-  compCanvas.width = 0;
-  compCanvas.height = 0;
 
   return {
     fileName,

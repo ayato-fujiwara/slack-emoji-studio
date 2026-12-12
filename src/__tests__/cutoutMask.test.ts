@@ -464,6 +464,25 @@ describe('non-destructive cutout mask & brush fine-tuning', () => {
     expect(fTight.bbox.height).toBe(fExpanded.bbox.height);
   });
 
+  it('keeps earlier brush snapshots intact across new AI results and undo/redo', () => {
+    const master = createCutoutMask(40, 40, new Uint8Array(1600).fill(80));
+    const crop = { x: 8, y: 8, width: 20, height: 20 };
+    const before = snapshotManualLayers(master);
+    const sub = extractSubMaskFromMaster(master, crop);
+    sub.aiAlpha!.fill(220);
+    writeSubMaskToMaster(master, sub, crop);
+    const after = snapshotManualLayers(master);
+    const changed = 40 * crop.y + crop.x;
+    expect(before.aiAlpha![changed]).toBe(80);
+    expect(after.aiAlpha![changed]).toBe(220);
+    expect(after.aiAlpha![0]).toBe(80);
+    restoreMaskSnapshot(master, before);
+    expect(master.aiAlpha![changed]).toBe(80);
+    restoreMaskSnapshot(master, after);
+    expect(master.aiAlpha![changed]).toBe(220);
+    expect(before.aiAlpha![changed]).toBe(80);
+  });
+
   it('preserves manual brush strokes and undo snapshots across re-cropping via master mask projection', () => {
     const fullW = 40;
     const fullH = 40;

@@ -16,6 +16,7 @@ import {
   type SampleId,
 } from '../lib/loaders/sampleLoader';
 import { SLACK_EMOJI_MAX_BYTES } from '../lib/export/gifVerifier';
+import { outputProblem } from '../lib/export/outputCheck';
 import { APP_RELEASE_URL, APP_VERSION_TAG } from '../lib/version';
 import type {
   EditorSettings,
@@ -44,6 +45,7 @@ interface TopBarProps {
   gifResult: GifExportResult | null;
   pngResult: PngExportResult | null;
   isEncoding: boolean;
+  processing: boolean;
   isExportingZip: boolean;
   onDownloadPrimary: () => void;
   onDownloadPng: () => void;
@@ -69,6 +71,7 @@ export function TopBar({
   gifResult,
   pngResult,
   isEncoding,
+  processing,
   isExportingZip,
   onDownloadPrimary,
   onDownloadPng,
@@ -109,29 +112,22 @@ export function TopBar({
   }, [sampleMenuOpen]);
 
   const isStatic = settings.animation === 'static';
-  const hasEmptyOutput =
-    isSourceEmpty ||
-    (isStatic
-      ? pngResult !== null && !pngResult.hasVisibleContent
-      : gifResult !== null && !gifResult.hasVisibleContent);
-  const activeBytes = isStatic
-    ? (pngResult?.bytes.length ?? 0)
-    : (gifResult?.bytes.length ?? 0);
+  const activeOutput = isStatic ? pngResult : gifResult;
+  const hasEmptyOutput = isSourceEmpty || activeOutput?.hasVisibleContent === false;
+  const activeBytes = activeOutput?.bytes.length ?? 0;
   const activeKB = (activeBytes / 1024).toFixed(1);
   const ratioPct = Math.min(
     100,
     Math.round((activeBytes / SLACK_EMOJI_MAX_BYTES) * 100),
   );
-  const underLimit =
-    !hasEmptyOutput &&
-    (isStatic
-      ? activeBytes <= SLACK_EMOJI_MAX_BYTES
-      : Boolean(gifResult?.verification.underSlackLimit));
+  const canSavePng = pngResult !== null && !outputProblem(pngResult);
+  const problem = activeOutput && outputProblem(activeOutput);
+  const underLimit = activeOutput !== null && !problem;
   const exportBlocked =
-    cropEditMode || isEncoding || isExportingZip || Boolean(encodeError) || hasEmptyOutput;
+    cropEditMode || isEncoding || isExportingZip || processing || Boolean(encodeError) || isSourceEmpty;
   const blockedTitle = cropEditMode
     ? 'トリミングを確定またはキャンセルしてから保存してください'
-    : hasEmptyOutput
+    : isSourceEmpty
       ? '可視ピクセルが空のため保存できません'
       : encodeError
         ? 'エンコードエラーを解消してから保存してください'
@@ -292,6 +288,7 @@ export function TopBar({
           <button
             type="button"
             onClick={onOpenHelp}
+            data-tour-trigger="true"
             title="チュートリアルを表示"
             aria-label="チュートリアルを表示"
             className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[2px] border border-[#2D313A] bg-[#1C1F24] text-[#9CA3AF] transition hover:border-[#414754] hover:bg-[#23272E] hover:text-white"
@@ -306,7 +303,7 @@ export function TopBar({
             <span className="max-w-[160px] truncate text-[#D1D5DB]">
               {media.fileName}
             </span>
-            <span className="whitespace-nowrap tabular-nums text-[#6B7280]">
+            <span className="whitespace-nowrap tabular-nums text-[#9CA3AF]">
               {settings.cropRect
                 ? `${settings.cropRect.width}×${settings.cropRect.height} (元 ${media.width}×${media.height})`
                 : `${media.width}×${media.height}`}{' '}
@@ -327,7 +324,7 @@ export function TopBar({
               <button
                 type="button"
                 onClick={onDownloadPng}
-                disabled={exportBlocked || !pngResult}
+                disabled={exportBlocked || !canSavePng}
                 title={blockedTitle ?? '静止画PNGとして保存'}
                 className="inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-[2px] border border-[#2D313A] bg-[#1C1F24] px-2 text-[11px] font-medium text-[#D1D5DB] transition hover:border-[#414754] hover:bg-[#23272E] disabled:opacity-40"
               >
@@ -337,7 +334,7 @@ export function TopBar({
             <button
               type="button"
               onClick={onDownloadZipPack}
-              disabled={exportBlocked || !pngResult}
+              disabled={exportBlocked || !canSavePng}
               title={blockedTitle ?? '静止画＋定番6種のGIFをZIPで一括保存'}
               className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[#2D313A] bg-[#1C1F24] px-2 text-[11px] font-medium text-[#D1D5DB] transition hover:border-[#414754] hover:bg-[#23272E] disabled:opacity-40"
             >
@@ -351,8 +348,8 @@ export function TopBar({
             <button
               type="button"
               onClick={onDownloadPrimary}
-              disabled={exportBlocked || (isStatic ? !pngResult : !gifResult)}
-              title={blockedTitle}
+              disabled={exportBlocked || !underLimit}
+              title={blockedTitle ?? problem ?? undefined}
               className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] bg-[#2563EB] px-2.5 text-[11px] font-semibold text-white transition hover:bg-[#3B82F6] disabled:opacity-40"
             >
               <Download className="h-3.5 w-3.5 shrink-0" />
@@ -396,7 +393,7 @@ export function TopBar({
                 isCustomEmojiName ? 'border-[#3B82F6]/70' : 'border-[#2A2E37]'
               }`}
             >
-              <span className="text-[#6B7280]">:</span>
+              <span className="text-[#9CA3AF]">:</span>
               <input
                 type="text"
                 aria-label="Slack絵文字名"
@@ -410,7 +407,7 @@ export function TopBar({
                 }}
                 className="w-40 bg-transparent px-1 font-mono text-[11px] font-medium text-[#F3F4F6] placeholder-[#4B5563] focus:outline-none md:w-48 xl:w-44 2xl:w-56"
               />
-              <span className="text-[#6B7280]">:</span>
+              <span className="text-[#9CA3AF]">:</span>
               {isCustomEmojiName && (
                 <button
                   type="button"
@@ -452,7 +449,11 @@ export function TopBar({
                 }`}
               />
               <div className="flex flex-col gap-0.5">
-                <div className="whitespace-nowrap font-mono text-[10px] leading-none tabular-nums text-[#D1D5DB]">
+                <div
+                  role="status"
+                  title={problem ?? undefined}
+                  className="whitespace-nowrap font-mono text-[10px] leading-none tabular-nums text-[#D1D5DB]"
+                >
                   {cropEditMode
                     ? 'トリミング中…'
                     : isEncoding
@@ -461,9 +462,11 @@ export function TopBar({
                         ? '生成エラー'
                         : hasEmptyOutput
                           ? '出力が空'
-                          : isStatic || !gifResult
-                            ? `${activeKB} / 128 KB`
-                            : `${activeKB} / 128 KB · ${gifResult.frameCount}f`}
+                          : !underLimit && activeBytes
+                            ? `${activeKB} KB · 保存不可`
+                            : isStatic || !gifResult
+                              ? `${activeKB} / 128 KB`
+                              : `${activeKB} / 128 KB · ${gifResult.frameCount}f`}
                 </div>
                 <div className="h-[3px] w-16 bg-[#26292E]">
                   <div
@@ -482,7 +485,7 @@ export function TopBar({
           </div>
         </>
       ) : (
-        <div className="order-2 whitespace-nowrap font-mono text-[10px] tracking-wide text-[#6B7280]">
+        <div className="order-2 whitespace-nowrap font-mono text-[10px] tracking-wide text-[#9CA3AF]">
           128×128 PX · &lt;128 KB
         </div>
       )}

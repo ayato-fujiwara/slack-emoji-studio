@@ -66,6 +66,16 @@ interface MaskEditorCanvasProps {
 const MIN_ZOOM = 1;
 const MAX_ZOOM = 6;
 
+const TOOLS = [
+  { id: 'magnetic', label: 'マグネット', key: 'G', Icon: Magnet },
+  { id: 'brush', label: 'ブラシ', key: 'B', Icon: Paintbrush },
+  { id: 'lasso', label: 'なげなわ', key: 'L', Icon: Lasso },
+  { id: 'poly-lasso', label: '多角形', key: 'P', Icon: Pentagon },
+  { id: 'wand', label: '自動選択', key: 'W', Icon: Wand2 },
+  { id: 'rect', label: '矩形', key: 'M', Icon: Square },
+  { id: 'ellipse', label: '楕円', key: 'E', Icon: Circle },
+] as const;
+
 interface MarqueeDraft {
   startX: number;
   startY: number;
@@ -802,13 +812,23 @@ export function MaskEditorCanvas({
     };
   }, []);
 
+  useEffect(() => {
+    canvasRef.current?.focus({ preventScroll: true });
+    return () => {
+      if (document.activeElement === document.body) {
+        document.querySelector<HTMLElement>('[data-editor-trigger="mask"]')?.focus();
+      }
+    };
+  }, []);
+
   // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing) return;
+      if (e.defaultPrevented || e.isComposing) return;
       const target = e.target as HTMLElement | null;
       const isTextInput =
         target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
         Boolean(target?.isContentEditable) ||
         (target instanceof HTMLInputElement &&
           target.type !== 'range' &&
@@ -827,51 +847,31 @@ export function MaskEditorCanvas({
         return;
       }
 
-      if (!e.metaKey && !e.ctrlKey && !e.altKey) {
-        const lower = e.key.toLowerCase();
-        if (lower === 'g') {
-          selectTool('magnetic');
-          return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const tool = TOOLS.find(({ key }) => key === e.key.toUpperCase());
+      if (tool) {
+        selectTool(tool.id);
+        return;
+      }
+      const sizeKey = matchBrushSizeShortcut(e.key, e.shiftKey);
+      if (sizeKey) {
+        e.preventDefault();
+        if (activeTool === 'magnetic') {
+          const delta = (sizeKey.coarse ? 6 : 2) * sizeKey.direction;
+          setMagRadiusPx((v) => Math.max(6, Math.min(48, v + delta)));
+          triggerSizePreviewPulse();
+        } else {
+          adjustBrushRadius(sizeKey.direction, sizeKey.coarse);
         }
-        if (lower === 'b') {
-          selectTool('brush');
-          return;
-        }
-        if (lower === 'w') {
-          selectTool('wand');
-          return;
-        }
-        if (lower === 'l') {
-          selectTool('lasso');
-          return;
-        }
-        if (lower === 'p') {
-          selectTool('poly-lasso');
-          return;
-        }
-        if (lower === 'm') {
-          selectTool('rect');
-          return;
-        }
-        if (lower === 'e') {
-          selectTool('ellipse');
-          return;
-        }
-        const sizeKey = matchBrushSizeShortcut(e.key, e.shiftKey);
-        if (sizeKey) {
-          e.preventDefault();
-          if (activeTool === 'magnetic') {
-            const delta = (sizeKey.coarse ? 6 : 2) * sizeKey.direction;
-            setMagRadiusPx((v) => Math.max(6, Math.min(48, v + delta)));
-            triggerSizePreviewPulse();
-          } else {
-            adjustBrushRadius(sizeKey.direction, sizeKey.coarse);
-          }
-          return;
-        }
+        return;
       }
 
-      if (e.key === ' ' && !e.repeat) {
+      // Let Enter and Space activate a focused toolbar control natively.
+      if (
+        (e.key === ' ' || e.key === 'Enter') &&
+        target?.closest('button, input, a, [role="button"]')
+      ) return;
+      if (e.key === ' ') {
         e.preventDefault();
         setSpacePressed(true);
       } else if (e.key === '=' || e.key === '+') {
@@ -888,10 +888,7 @@ export function MaskEditorCanvas({
         activeTool === 'magnetic' &&
         (magAnchorsRef.current.length >= 2 ||
           (magAnchorsRef.current.length === 1 &&
-            magLiveWireRef.current.length >= 4)) &&
-        !(e.target as HTMLElement | null)?.closest(
-          'button, input, textarea, select, a, [role="button"]',
-        )
+            magLiveWireRef.current.length >= 4))
       ) {
         e.preventDefault();
         commitMagneticLasso(e.shiftKey);
@@ -905,10 +902,7 @@ export function MaskEditorCanvas({
       } else if (
         e.key === 'Enter' &&
         activeTool === 'poly-lasso' &&
-        polyPoints.length >= 3 &&
-        !(e.target as HTMLElement | null)?.closest(
-          'button, input, textarea, select, a, [role="button"]',
-        )
+        polyPoints.length >= 3
       ) {
         e.preventDefault();
         commitPolyLasso();
@@ -1472,21 +1466,13 @@ export function MaskEditorCanvas({
         <div className="flex flex-wrap items-center gap-1.5">
           {/* 7-Tool Selector */}
           <div className="flex flex-wrap rounded-[2px] border border-[#26292E] bg-[#0D0E10] p-0.5">
-            {(
-              [
-                { id: 'magnetic', label: 'マグネット', key: 'G', Icon: Magnet },
-                { id: 'brush', label: 'ブラシ', key: 'B', Icon: Paintbrush },
-                { id: 'lasso', label: 'なげなわ', key: 'L', Icon: Lasso },
-                { id: 'poly-lasso', label: '多角形', key: 'P', Icon: Pentagon },
-                { id: 'wand', label: '自動選択', key: 'W', Icon: Wand2 },
-                { id: 'rect', label: '矩形', key: 'M', Icon: Square },
-                { id: 'ellipse', label: '楕円', key: 'E', Icon: Circle },
-              ] as const
-            ).map(({ id, label, key, Icon }) => (
+            {TOOLS.map(({ id, label, key, Icon }) => (
               <button
                 key={id}
                 type="button"
                 onClick={() => selectTool(id)}
+                aria-pressed={activeTool === id}
+                aria-keyshortcuts={key}
                 title={`${label}ツール (${key})`}
                 className={`inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-[2px] px-2 text-[10.5px] font-medium transition ${
                   activeTool === id
@@ -1505,6 +1491,7 @@ export function MaskEditorCanvas({
             <button
               type="button"
               onClick={() => setActionMode('erase')}
+              aria-pressed={effectiveAction === 'erase'}
               title="選択・塗った部分を透過します（Alt押下で一時切替）"
               className={`inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-[2px] px-2 text-[10.5px] font-medium transition ${
                 effectiveAction === 'erase'
@@ -1518,6 +1505,7 @@ export function MaskEditorCanvas({
             <button
               type="button"
               onClick={() => setActionMode('keep')}
+              aria-pressed={effectiveAction === 'keep'}
               title="選択・塗った部分を復元して残します（Alt押下で一時切替）"
               className={`inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-[2px] px-2 text-[10.5px] font-medium transition ${
                 effectiveAction === 'keep'
@@ -1532,6 +1520,7 @@ export function MaskEditorCanvas({
               <button
                 type="button"
                 onClick={() => setActionMode('isolate')}
+                aria-pressed={effectiveAction === 'isolate'}
                 title="囲った範囲だけを残し、外側をすべて一括消去します"
                 className={`inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-[2px] px-2 text-[10.5px] font-medium transition ${
                   effectiveAction === 'isolate'
@@ -1974,6 +1963,7 @@ export function MaskEditorCanvas({
             <button
               type="button"
               onClick={() => setViewMode('overlay')}
+              aria-pressed={viewMode === 'overlay'}
               className={`h-5 whitespace-nowrap rounded-[2px] px-1.5 text-[10px] ${
                 viewMode === 'overlay'
                   ? 'bg-[#23272F] text-white'
@@ -1985,6 +1975,10 @@ export function MaskEditorCanvas({
             <button
               type="button"
               onClick={() => setViewMode('transparent')}
+              aria-pressed={
+                viewMode === 'transparent' ||
+                (viewMode === 'mask-only' && settings.bgRemoveMode === 'none')
+              }
               className={`h-5 whitespace-nowrap rounded-[2px] px-1.5 text-[10px] ${
                 viewMode === 'transparent' ||
                 (viewMode === 'mask-only' && settings.bgRemoveMode === 'none')
@@ -1998,6 +1992,7 @@ export function MaskEditorCanvas({
               <button
                 type="button"
                 onClick={() => setViewMode('mask-only')}
+                aria-pressed={viewMode === 'mask-only'}
                 title="単色透過を除いたマスク単体の状態を表示"
                 className={`h-5 whitespace-nowrap rounded-[2px] px-1.5 text-[10px] ${
                   viewMode === 'mask-only'
@@ -2099,6 +2094,9 @@ export function MaskEditorCanvas({
         >
           <canvas
             ref={canvasRef}
+            aria-label="切り抜き編集領域"
+            aria-describedby="mask-tool-guidance"
+            tabIndex={0}
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
@@ -2476,8 +2474,8 @@ export function MaskEditorCanvas({
           })()}
         </div>
 
-        <div className="pointer-events-none absolute right-4 bottom-2 left-4 flex items-center justify-between gap-3 font-mono text-[10px] text-[#6B7280]">
-          <span className="truncate">{statusGuidance}</span>
+        <div className="pointer-events-none absolute right-4 bottom-2 left-4 flex items-center justify-between gap-3 font-mono text-[10px] text-[#9CA3AF]">
+          <span id="mask-tool-guidance" className="truncate">{statusGuidance}</span>
           <span className="hidden shrink-0 lg:inline">
             G/B/L/P/W/M/E ツール · [ / ] サイズ(Shiftで大幅) · Alt 消す↔残す · ⌘+ホイール 拡大 · Space+ドラッグ 移動 · ⌘Z 戻る · Esc 完了
           </span>

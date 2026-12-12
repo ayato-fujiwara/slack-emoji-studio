@@ -75,7 +75,9 @@ export function computeAlphaBBox(
 }
 
 /**
- * Extracts 4-connected alpha boundary pixel centers for fast minimum enclosing circle computation.
+ * Only the leftmost and rightmost opaque pixel centers on each row can
+ * determine the enclosing circle. This bounds the point list even for a
+ * checkerboard mask and preserves the farthest point for every center.
  */
 export function extractBoundaryPoints(
   rgba: Uint8ClampedArray | Uint8Array,
@@ -85,24 +87,14 @@ export function extractBoundaryPoints(
 ): Point2D[] {
   const points: Point2D[] = [];
   for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      const a = rgba[(y * width + x) * 4 + 3];
-      if (a <= alphaThreshold) continue;
-
-      const isEdge =
-        x === 0 ||
-        x === width - 1 ||
-        y === 0 ||
-        y === height - 1 ||
-        rgba[((y - 1) * width + x) * 4 + 3] <= alphaThreshold ||
-        rgba[((y + 1) * width + x) * 4 + 3] <= alphaThreshold ||
-        rgba[(y * width + (x - 1)) * 4 + 3] <= alphaThreshold ||
-        rgba[(y * width + (x + 1)) * 4 + 3] <= alphaThreshold;
-
-      if (isEdge) {
-        points.push({ x: x + 0.5, y: y + 0.5 });
-      }
-    }
+    const row = y * width * 4 + 3;
+    let left = 0;
+    while (left < width && rgba[row + left * 4] <= alphaThreshold) left++;
+    if (left === width) continue;
+    let right = width - 1;
+    while (right > left && rgba[row + right * 4] <= alphaThreshold) right--;
+    points.push({ x: left + 0.5, y: y + 0.5 });
+    if (right !== left) points.push({ x: right + 0.5, y: y + 0.5 });
   }
   return points;
 }

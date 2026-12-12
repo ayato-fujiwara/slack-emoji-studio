@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   createDefaultSettings,
   getAnimationMeta,
   normalizeSlackShortcode,
   suggestEmojiName,
 } from '../lib/animations/registry';
-import { exportAnimatedGif } from '../lib/export/gifEncoder';
+import { encodeGifBatch, encodeGifPreview, yieldToUiFrame } from '../lib/export/gifBatch';
+import { outputProblem } from '../lib/export/outputCheck';
 import { exportStaticPng } from '../lib/export/pngExporter';
 import { createZipBlob, triggerDownload } from '../lib/export/zipExporter';
 import {
@@ -31,11 +32,11 @@ import {
   type MaskSnapshot,
 } from '../lib/processing/cutoutMask';
 import {
+  applySourceCropCanvas,
   isFullImageCrop,
   shouldAutoOpenInitialCrop,
 } from '../lib/processing/crop';
 import {
-  getRawBaseCanvas,
   getUncroppedBaseCanvas,
   prepareMediaSource,
   type PreparedSource,
@@ -72,16 +73,6 @@ const ENCODING_SETTING_KEYS: ReadonlyArray<keyof EditorSettings> = [
   'autoOptimize128KB',
   'supersample',
 ];
-
-function yieldToUiFrame(): Promise<void> {
-  return new Promise((resolve) => {
-    if (typeof requestAnimationFrame === 'function') {
-      requestAnimationFrame(() => window.setTimeout(resolve, 0));
-    } else {
-      window.setTimeout(resolve, 0);
-    }
-  });
-}
 
 export function useEmojiStudio() {
   const [media, setMedia] = useState<LoadedMedia | null>(null);
@@ -144,7 +135,33 @@ export function useEmojiStudio() {
   const activeDisposeRef = useRef<LoadedMedia['dispose']>(undefined);
   const loadRequestIdRef = useRef(0);
   const aiRequestIdRef = useRef(0);
-  const zipLockRef = useRef(false);
+  const zipLockRef = useRef<AbortController | null>(null);
+
+  // Resolve pending loads against the most recent committed edits, including
+  // brush strokes made while a HEIC file or a PDF page is being decoded.
+  const edit = useMemo(
+    () => ({ media, settings, maskRevision }),
+    [media, settings, maskRevision],
+  );
+  const currentEditRef = useRef(edit);
+  const savedEditRef = useRef(edit);
+  useLayoutEffect(() => {
+    if (currentEditRef.current.media?.canvas !== media?.canvas) {
+      savedEditRef.current = edit;
+    }
+    currentEditRef.current = edit;
+  }, [edit, media]);
+
+  const canReplaceEdits = useCallback(() => {
+    return currentEditRef.current === savedEditRef.current ||
+      window.confirm('未保存の編集内容が失われます。変更を破棄して切り替えますか？');
+  }, []);
+
+  // ZIP generation yields between items. Cancel the old pack if the user
+  // switches files, starts editing or changes a setting during one of the yields.
+  useLayoutEffect(() => {
+    return () => zipLockRef.current?.abort();
+  }, [edit, cropEditMode, maskEditMode, loadingFile, aiCutoutStatus.running]);
 
   // Dispose previous underlying format resources (e.g., PDF.js Worker) only when replaced or unmounted
   useEffect(() => {
@@ -157,6 +174,7 @@ export function useEmojiStudio() {
 
   useEffect(() => {
     return () => {
+      loadRequestIdRef.current++;
       activeDisposeRef.current?.();
       activeDisposeRef.current = undefined;
     };
@@ -183,6 +201,10 @@ export function useEmojiStudio() {
 
   const applyNewMedia = useCallback(
     (loaded: LoadedMedia, options?: { openInitialCrop?: boolean | 'auto' }) => {
+      if (!canReplaceEdits()) {
+        loaded.dispose?.();
+        return;
+      }
       const cropOption = options?.openInitialCrop ?? 'auto';
       const nextSettings = createDefaultSettings(loaded.baseName);
       let opaqueDetected = false;
@@ -250,7 +272,7 @@ export function useEmojiStudio() {
       setIsInitialCrop(openInitialCrop);
       setActiveTab('editor');
     },
-    [resetMaskState],
+    [resetMaskState, canReplaceEdits],
   );
 
   const handleLoadFile = useCallback(
@@ -438,13 +460,18 @@ export function useEmojiStudio() {
 
   const selectPdfPage = useCallback(
     async (pageIndex: number) => {
-      if (!media || !media.renderPage) return;
+      if (!media?.renderPage) return;
       const reqId = ++loadRequestIdRef.current;
+      // Re-selecting the displayed page also supersedes a pending page render.
+      if (media.currentPage === pageIndex) {
+        setLoadingFile(false);
+        return;
+      }
       setLoadingFile(true);
       setLoadError(null);
       try {
         const canvas = await media.renderPage(pageIndex);
-        if (reqId !== loadRequestIdRef.current) return;
+        if (reqId !== loadRequestIdRef.current || !canReplaceEdits()) return;
         resetMaskState();
         const nextMedia: LoadedMedia = {
           ...media,
@@ -454,6 +481,7 @@ export function useEmojiStudio() {
           currentPage: pageIndex,
         };
         setMedia(nextMedia);
+        setLastExport(null);
         setSettings((prev) => {
           const next: EditorSettings = {
             ...prev,
@@ -477,7 +505,7 @@ export function useEmojiStudio() {
         }
       }
     },
-    [media, resetMaskState, isCustomEmojiName],
+    [media, resetMaskState, isCustomEmojiName, canReplaceEdits],
   );
 
   const uncroppedBaseCanvas = useMemo(() => {
@@ -486,11 +514,28 @@ export function useEmojiStudio() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [media, settings.selectedGifFrameIndex]);
 
-  const rawBaseCanvas = useMemo(() => {
-    if (!media) return null;
-    return getRawBaseCanvas(media, settings);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [media, settings.selectedGifFrameIndex, settings.cropRect]);
+  const rawBaseCanvas = useMemo(
+    () => uncroppedBaseCanvas && applySourceCropCanvas(uncroppedBaseCanvas, settings.cropRect),
+    [uncroppedBaseCanvas, settings.cropRect],
+  );
+
+  // A model result belongs to a particular source, crop, layer/frame and
+  // editing mode. Never let a late response replace a newer manual edit.
+  useLayoutEffect(() => {
+    setAiCutoutStatus((status) =>
+      status.running || status.error
+        ? { running: false, label: '', pct: 0, error: null }
+        : status,
+    );
+    return () => { aiRequestIdRef.current++; };
+  }, [
+    rawBaseCanvas,
+    maskEditMode,
+    cropEditMode,
+    settings.cutoutModel,
+    settings.bgRemoveMode,
+    settings.bgColorHex,
+  ]);
 
   useEffect(() => {
     if (!rawBaseCanvas) {
@@ -563,22 +608,16 @@ export function useEmojiStudio() {
             prev.width !== normalized.width ||
             prev.height !== normalized.height));
 
-      if (changed) {
-        if (aiCutoutStatus.running) {
-          aiRequestIdRef.current++;
-          setAiCutoutStatus({ running: false, label: '', pct: 0, error: null });
-        }
-        if (cutoutMask) {
-          const master = syncActiveMaskToMaster(cutoutMask, prev);
-          if (master) {
-            const nextCrop = resolveEffectiveCropRect(
-              normalized,
-              master.width,
-              master.height,
-            );
-            setCutoutMask(extractSubMaskFromMaster(master, nextCrop));
-            setMaskRevision((r) => r + 1);
-          }
+      if (changed && cutoutMask) {
+        const master = syncActiveMaskToMaster(cutoutMask, prev);
+        if (master) {
+          const nextCrop = resolveEffectiveCropRect(
+            normalized,
+            master.width,
+            master.height,
+          );
+          setCutoutMask(extractSubMaskFromMaster(master, nextCrop));
+          setMaskRevision((r) => r + 1);
         }
       }
 
@@ -615,26 +654,19 @@ export function useEmojiStudio() {
       uncroppedBaseCanvas,
       settings.cropRect,
       settings.bgRemoveMode,
-      aiCutoutStatus.running,
       cutoutMask,
       syncActiveMaskToMaster,
     ],
   );
 
   const skipOrCancelCrop = useCallback(() => {
-    if (isInitialCrop) {
-      setSettings((s) => ({ ...s, cropRect: null }));
-    }
+    // Draft rectangles live in CropEditorCanvas. Skipping is not an edit.
     setCropEditMode(false);
     setIsInitialCrop(false);
-  }, [isInitialCrop]);
+  }, []);
 
   const clearCrop = useCallback(() => {
     if (!settings.cropRect) return;
-    if (aiCutoutStatus.running) {
-      aiRequestIdRef.current++;
-      setAiCutoutStatus({ running: false, label: '', pct: 0, error: null });
-    }
     if (cutoutMask && uncroppedBaseCanvas) {
       const master = syncActiveMaskToMaster(cutoutMask, settings.cropRect);
       if (master) {
@@ -653,7 +685,6 @@ export function useEmojiStudio() {
     }));
   }, [
     settings.cropRect,
-    aiCutoutStatus.running,
     cutoutMask,
     uncroppedBaseCanvas,
     syncActiveMaskToMaster,
@@ -730,10 +761,13 @@ export function useEmojiStudio() {
         running: false,
         label: '',
         pct: 0,
-        error:
-          err instanceof Error
-            ? `AI切り抜きに失敗しました: ${err.message}`
-            : 'AI切り抜きに失敗しました。通信環境をご確認のうえ再試行してください。',
+        error: !navigator.onLine
+          ? 'オフラインのためAIモデルを読み込めません。接続を確認してもう一度お試しください。手動での切り抜きも可能です。'
+          : err instanceof TypeError
+            ? 'AIモデルを読み込めませんでした。通信環境を確認してもう一度お試しください。'
+            : err instanceof Error
+              ? `AI切り抜きに失敗しました。 ${err.message}`
+              : 'AI切り抜きに失敗しました。通信環境をご確認のうえ再試行してください。',
       });
     }
   }, [
@@ -958,13 +992,15 @@ export function useEmojiStudio() {
   }, [settings, autoEmojiName, isCustomEmojiName, media]);
 
   const latestSettingsRef = useRef(settings);
-  latestSettingsRef.current = settings;
   const latestStaticShortcodeRef = useRef(staticShortcode);
-  latestStaticShortcodeRef.current = staticShortcode;
+  useLayoutEffect(() => {
+    latestSettingsRef.current = settings;
+    latestStaticShortcodeRef.current = staticShortcode;
+  }, [settings, staticShortcode]);
 
   // Debounced live encoding so UI sliders stay snappy while showing real <128KB size.
   // Excludes `emojiName` and `cutoutModel` so typing a shortcode never triggers GIF re-encoding.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!prepared) {
       setGifResult(null);
       setPngResult(null);
@@ -973,7 +1009,8 @@ export function useEmojiStudio() {
       return;
     }
 
-    let cancelled = false;
+    const controller = new AbortController();
+    const { signal } = controller;
     setIsEncoding(true);
     setEncodeError(null);
 
@@ -987,7 +1024,7 @@ export function useEmojiStudio() {
           activeSettings,
           activeStaticCode,
         );
-        if (cancelled) {
+        if (signal.aborted) {
           URL.revokeObjectURL(png.url);
           return;
         }
@@ -996,8 +1033,8 @@ export function useEmojiStudio() {
         setPngResult(png);
 
         if (activeSettings.animation !== 'static') {
-          const gif = exportAnimatedGif(prepared, activeSettings);
-          if (cancelled) {
+          const gif = await encodeGifPreview(prepared, activeSettings, signal);
+          if (signal.aborted) {
             URL.revokeObjectURL(gif.url);
             return;
           }
@@ -1012,8 +1049,8 @@ export function useEmojiStudio() {
           setGifResult(null);
         }
       } catch (err) {
-        console.error('Encoding failed:', err);
-        if (!cancelled) {
+        if (!signal.aborted) {
+          console.error('Encoding failed:', err);
           if (prevGifUrlRef.current) {
             URL.revokeObjectURL(prevGifUrlRef.current);
             prevGifUrlRef.current = null;
@@ -1031,12 +1068,12 @@ export function useEmojiStudio() {
           );
         }
       } finally {
-        if (!cancelled) setIsEncoding(false);
+        if (!signal.aborted) setIsEncoding(false);
       }
     }, 120);
 
     return () => {
-      cancelled = true;
+      controller.abort();
       window.clearTimeout(timer);
     };
   }, [
@@ -1071,37 +1108,31 @@ export function useEmojiStudio() {
     };
   }, []);
 
+  const exportBlocked =
+    !prepared || prepared.bbox.isEmpty || cropEditMode || isEncoding ||
+    loadingFile || aiCutoutStatus.running || Boolean(encodeError);
+
   const downloadPrimary = useCallback(() => {
-    if (cropEditMode || isEncoding || loadingFile || prepared?.bbox.isEmpty) {
+    if (exportBlocked || zipLockRef.current) return;
+    const isStatic = settings.animation === 'static';
+    const output = isStatic ? pngResult : gifResult;
+    if (!output) return;
+    const problem = outputProblem(output);
+    if (problem) {
+      setEncodeError(problem);
       return;
     }
     const activeShortcode = normalizeSlackShortcode(
       settings.emojiName || autoEmojiName,
     );
-    if (settings.animation === 'static') {
-      if (pngResult && pngResult.hasVisibleContent) {
-        const fileName = `${activeShortcode}.png`;
-        triggerDownload(pngResult.url, fileName);
-        notifyExportComplete({
-          kind: 'png',
-          fileName,
-          shortcode: activeShortcode,
-        });
-      }
-    } else if (gifResult && gifResult.hasVisibleContent) {
-      const fileName = `${activeShortcode}.gif`;
-      triggerDownload(gifResult.url, fileName);
-      notifyExportComplete({
-        kind: 'gif',
-        fileName,
-        shortcode: activeShortcode,
-      });
-    }
+    const kind = isStatic ? 'png' : 'gif';
+    const fileName = `${activeShortcode}.${kind}`;
+    triggerDownload(output.url, fileName);
+    savedEditRef.current = edit;
+    notifyExportComplete({ kind, fileName, shortcode: activeShortcode });
   }, [
-    cropEditMode,
-    isEncoding,
-    loadingFile,
-    prepared,
+    edit,
+    exportBlocked,
     settings.animation,
     settings.emojiName,
     autoEmojiName,
@@ -1111,40 +1142,30 @@ export function useEmojiStudio() {
   ]);
 
   const downloadStaticPng = useCallback(() => {
-    if (cropEditMode || isEncoding || loadingFile || prepared?.bbox.isEmpty) {
+    if (exportBlocked || zipLockRef.current || !pngResult) return;
+    const problem = outputProblem(pngResult);
+    if (problem) {
+      setEncodeError(problem);
       return;
     }
-    if (pngResult && pngResult.hasVisibleContent) {
-      const fileName = `${staticShortcode}.png`;
-      triggerDownload(pngResult.url, fileName);
-      notifyExportComplete({
-        kind: 'png',
-        fileName,
-        shortcode: staticShortcode,
-      });
-    }
+    const fileName = `${staticShortcode}.png`;
+    triggerDownload(pngResult.url, fileName);
+    notifyExportComplete({
+      kind: 'png',
+      fileName,
+      shortcode: staticShortcode,
+    });
   }, [
-    cropEditMode,
-    isEncoding,
-    loadingFile,
-    prepared,
+    exportBlocked,
     pngResult,
     staticShortcode,
     notifyExportComplete,
   ]);
 
   const downloadStarterZip = useCallback(async () => {
-    if (
-      !prepared ||
-      prepared.bbox.isEmpty ||
-      zipLockRef.current ||
-      cropEditMode ||
-      isEncoding ||
-      loadingFile
-    ) {
-      return;
-    }
-    zipLockRef.current = true;
+    if (exportBlocked || zipLockRef.current || !prepared) return;
+    const controller = new AbortController();
+    zipLockRef.current = controller;
     setIsExportingZip(true);
     setEncodeError(null);
     const totalItems = 7;
@@ -1153,6 +1174,7 @@ export function useEmojiStudio() {
     try {
       const base = media?.baseName || 'custom_emoji';
       await yieldToUiFrame();
+      if (controller.signal.aborted) return;
       const packStaticName = suggestEmojiName(
         base,
         { ...settings, animation: 'static' },
@@ -1160,11 +1182,13 @@ export function useEmojiStudio() {
       );
       const png = await exportStaticPng(prepared, settings, packStaticName);
       URL.revokeObjectURL(png.url);
-      if (!png.hasVisibleContent) {
-        setEncodeError('可視ピクセルが空のためZIPを書き出せませんでした。');
+      if (controller.signal.aborted) return;
+      const pngProblem = outputProblem(png);
+      if (pngProblem) {
+        setEncodeError(`ZIP作成を中止しました（${png.fileName}）。${pngProblem}`);
         return;
       }
-      const entries = [{ fileName: png.fileName, bytes: png.bytes }];
+      const still = { fileName: png.fileName, bytes: png.bytes };
       setZipProgress({ current: 1, total: totalItems });
 
       const packAnims: { id: AnimationId; dur: number }[] = [
@@ -1176,27 +1200,16 @@ export function useEmojiStudio() {
         { id: 'party', dur: 0.6 },
       ];
 
-      for (let i = 0; i < packAnims.length; i++) {
-        await yieldToUiFrame();
-        const item = packAnims[i];
-        const itemSettings: EditorSettings = {
-          ...settings,
-          animation: item.id,
-          durationSec: item.dur,
-        };
-        itemSettings.emojiName = suggestEmojiName(base, itemSettings, media);
-        const res = exportAnimatedGif(prepared, itemSettings);
-        URL.revokeObjectURL(res.url);
-        if (!res.hasVisibleContent) {
-          setEncodeError('可視ピクセルが空のためZIPを書き出せませんでした。');
-          return;
-        }
-        entries.push({ fileName: res.fileName, bytes: res.bytes });
-        setZipProgress({ current: i + 2, total: totalItems });
-      }
-
+      const jobs = packAnims.map(({ id, dur }) => {
+        const variant = { ...settings, animation: id, durationSec: dur };
+        return { ...variant, emojiName: suggestEmojiName(base, variant, media) };
+      });
+      const gifs = await encodeGifBatch(prepared, jobs, controller.signal, count =>
+        setZipProgress({ current: count + 1, total: totalItems }),
+      );
+      if (controller.signal.aborted) return;
       const zipFileName = `${base}_slack_emoji_pack.zip`;
-      const zipBlob = createZipBlob(entries);
+      const zipBlob = createZipBlob([still, ...gifs]);
       triggerDownload(zipBlob, zipFileName);
       notifyExportComplete({
         kind: 'zip',
@@ -1204,21 +1217,20 @@ export function useEmojiStudio() {
         shortcode: normalizeSlackShortcode(settings.emojiName || autoEmojiName),
       });
     } catch (err) {
+      if (controller.signal.aborted) return;
       setEncodeError(
         err instanceof Error
           ? err.message
           : 'ZIPパックの書き出しに失敗しました。',
       );
     } finally {
-      zipLockRef.current = false;
+      zipLockRef.current = null;
       setIsExportingZip(false);
       setZipProgress(null);
     }
   }, [
     prepared,
-    cropEditMode,
-    isEncoding,
-    loadingFile,
+    exportBlocked,
     media,
     settings,
     autoEmojiName,

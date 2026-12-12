@@ -1,9 +1,28 @@
 import { describe, expect, it } from 'vitest';
 import { ANIMATION_PRESETS } from '../lib/animations/registry';
 import { computeAnimationFrameState } from '../lib/animations/renderer';
+import { computeMinEnclosingCircle, extractBoundaryPoints } from '../lib/processing/geometry';
 import { computeUnionAlphaBBox } from '../lib/processing/preprocess';
 
 describe('animation math & rotation direction', () => {
+  it('bounds the point budget for fragmented masks and still encloses every opaque pixel', () => {
+    const size = 64;
+    const mask = new Uint8ClampedArray(size * size * 4);
+    for (let y = 0; y < size; y++) {
+      for (let x = y % 2; x < size; x += 2) mask[4 * (size * y + x) + 3] = 255;
+    }
+    const points = extractBoundaryPoints(mask, size, size);
+    expect(points.length).toBeLessThanOrEqual(2 * size);
+    const { cx, cy, radius } = computeMinEnclosingCircle(points, { x: 32, y: 32 }, size);
+    let farthest = 0;
+    for (let y = 0; y < size; y++) {
+      for (let x = y % 2; x < size; x += 2) {
+        farthest = Math.max(farthest, Math.hypot(x + 0.5 - cx, y + 0.5 - cy));
+      }
+    }
+    expect(farthest).toBeCloseTo(radius, 6);
+  });
+
   it('produces negative rotation radians for CCW and positive for CW in Canvas 2D', () => {
     const ccwQuarter = computeAnimationFrameState('spin', 0.25, {
       direction: 'ccw',

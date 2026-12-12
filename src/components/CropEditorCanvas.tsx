@@ -93,15 +93,14 @@ export function CropEditorCanvas({
   const imageBoxRef = useRef<HTMLDivElement | null>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const dragRef = useRef<DragState | null>(null);
-  const prevFocusRef = useRef<HTMLElement | null>(null);
+  const cropFrameRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    prevFocusRef.current =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    cropFrameRef.current?.focus({ preventScroll: true });
     return () => {
-      const el = prevFocusRef.current;
-      if (el && el.isConnected) {
-        el.focus();
+      // The original toolbar is unmounted while the editor is open.
+      if (document.activeElement === document.body) {
+        document.querySelector<HTMLElement>('[data-editor-trigger="crop"]')?.focus();
       }
     };
   }, []);
@@ -149,7 +148,7 @@ export function CropEditorCanvas({
   // Keyboard shortcuts: Enter = Apply (only when focus is not on another button/input), Escape = Skip/Cancel
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.isComposing) return;
+      if (e.defaultPrevented || e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
       const target = e.target as HTMLElement | null;
       const interactive = target?.closest(
         'button, input, textarea, select, a, [role="button"]',
@@ -337,6 +336,7 @@ export function CropEditorCanvas({
             <button
               type="button"
               onClick={() => handleSelectAspect('free')}
+              aria-pressed={aspectMode === 'free'}
               className={`h-6 rounded-[2px] px-2.5 text-[11px] font-medium transition ${
                 aspectMode === 'free'
                   ? 'bg-[#2563EB] text-white'
@@ -348,6 +348,7 @@ export function CropEditorCanvas({
             <button
               type="button"
               onClick={() => handleSelectAspect('1:1')}
+              aria-pressed={aspectMode === '1:1'}
               className={`h-6 rounded-[2px] px-2.5 text-[11px] font-medium transition ${
                 aspectMode === '1:1'
                   ? 'bg-[#2563EB] text-white'
@@ -379,13 +380,14 @@ export function CropEditorCanvas({
           </div>
 
           {media.pageCount && media.pageCount > 1 && onSelectPdfPage && (
-            <div className="flex items-center gap-1 sm:border-l sm:border-[#26292E] sm:pl-2">
+            <div className="flex max-h-20 flex-wrap items-center gap-1 overflow-y-auto sm:border-l sm:border-[#26292E] sm:pl-2">
               <span className="text-[10px] text-[#9CA3AF]">アートボード</span>
               {Array.from({ length: media.pageCount }, (_, i) => (
                 <button
                   key={i}
                   type="button"
                   onClick={() => onSelectPdfPage(i)}
+                  aria-pressed={(media.currentPage ?? 0) === i}
                   className={`h-6 rounded-[2px] border px-1.5 font-mono text-[10px] ${
                     (media.currentPage ?? 0) === i
                       ? 'border-[#3B82F6] bg-[#2563EB] text-white'
@@ -400,7 +402,7 @@ export function CropEditorCanvas({
 
           <span className="hidden border-l border-[#26292E] pl-2 font-mono text-[10px] tabular-nums text-[#9CA3AF] md:inline">
             選択 {draftRect.width}×{draftRect.height} px
-            <span className="ml-1.5 text-[#6B7280]">
+            <span className="ml-1.5 text-[#9CA3AF]">
               (元画像 {imgW}×{imgH})
             </span>
           </span>
@@ -482,11 +484,13 @@ export function CropEditorCanvas({
 
           {/* Active Crop Frame + Rule-of-Thirds Grid + 8 Precision Handles */}
           <div
+            ref={cropFrameRef}
             tabIndex={0}
             data-crop-stage-box="true"
             role="group"
-            aria-label="トリミング範囲（矢印キーで移動、Alt+矢印キーでサイズ調整）"
+            aria-label={`トリミング範囲 X ${draftRect.x} Y ${draftRect.y} 幅 ${draftRect.width} 高さ ${draftRect.height}。矢印キーで移動、Alt+矢印キーでサイズ調整`}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.metaKey || e.ctrlKey) return;
               const step = e.shiftKey ? 10 : 1;
               const effAspect: CropAspectMode = e.shiftKey ? '1:1' : aspectMode;
               if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
@@ -547,8 +551,8 @@ export function CropEditorCanvas({
         </div>
 
         {/* Bottom HUD */}
-        <div className="mt-3 flex w-full max-w-2xl flex-wrap items-center justify-between gap-2 font-mono text-[10px] text-[#6B7280]">
-          <span className="tabular-nums text-[#9CA3AF]">
+        <div className="mt-3 flex w-full max-w-2xl flex-wrap items-center justify-between gap-2 font-mono text-[10px] text-[#9CA3AF]">
+          <span className="tabular-nums">
             X:{draftRect.x} Y:{draftRect.y} · {draftRect.width}×{draftRect.height} PX
             {aspectMode === '1:1' ? ' · 1:1 LOCKED' : ' · FREE RATIO'}
           </span>

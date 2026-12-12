@@ -43,6 +43,7 @@ export function App() {
     }
   });
   const [tourStep, setTourStep] = useState(0);
+  const [matrixBusy, setMatrixBusy] = useState(false);
   const {
     media,
     uncroppedBaseCanvas,
@@ -245,7 +246,7 @@ export function App() {
     >
       <div
         className="flex min-h-0 flex-1 flex-col"
-        inert={tourPhase === 'welcome' ? true : undefined}
+        inert={tourPhase === 'welcome' || tourPhase === 'spotlight'}
       >
       <input
         ref={fileInputRef}
@@ -279,11 +280,16 @@ export function App() {
         gifResult={gifResult}
         pngResult={pngResult}
         isEncoding={isEncoding}
+        processing={loadingFile || aiCutoutStatus.running || matrixBusy}
         isExportingZip={isExportingZip}
         onDownloadPrimary={downloadPrimary}
         onDownloadPng={downloadStaticPng}
         onDownloadZipPack={downloadStarterZip}
       />
+
+      {lastExport && (
+        <ExportToast exportInfo={lastExport} onClose={dismissLastExport} />
+      )}
 
       {encodeError && (
         <div
@@ -445,6 +451,8 @@ export function App() {
       ) : (
         <SpeedMatrixView
           media={media}
+          processing={loadingFile || aiCutoutStatus.running || isExportingZip}
+          onBusyChange={setMatrixBusy}
           prepared={prepared}
           settings={settings}
           previewTheme={previewTheme}
@@ -472,10 +480,6 @@ export function App() {
         onStartSampleTour={handleStartSampleTour}
         onClose={handleCloseTour}
       />
-
-      {lastExport && (
-        <ExportToast exportInfo={lastExport} onClose={dismissLastExport} />
-      )}
     </div>
   );
 }

@@ -48,7 +48,7 @@ const TOUR_STEPS: readonly TourStep[] = [
     selector: '[data-tour="export-actions"]',
     preferredSide: 'bottom',
     title: 'Slack用に保存',
-    desc: '自動で128KB以下に圧縮。単体GIFや定番6種ZIPで保存！',
+    desc: '128KB未満を目標に自動圧縮します。単体GIFや定番6種のZIPで保存できます。',
   },
 ];
 
@@ -153,7 +153,6 @@ export function OnboardingTour({
   const startBtnRef = useRef<HTMLButtonElement | null>(null);
   const nextBtnRef = useRef<HTMLButtonElement | null>(null);
   const cardRef = useRef<HTMLDivElement | null>(null);
-  const prevFocusRef = useRef<HTMLElement | null>(null);
   const wasOpenRef = useRef(false);
   const [hole, setHole] = useState<HoleRect | null>(null);
   const [viewport, setViewport] = useState(() => ({
@@ -162,32 +161,17 @@ export function OnboardingTour({
   }));
   const [cardSize, setCardSize] = useState({ w: 264, h: 136 });
 
-  useEffect(() => {
-    const isDialogActive = phase === 'welcome' || phase === 'spotlight';
-    if (isDialogActive && !wasOpenRef.current) {
-      prevFocusRef.current =
-        document.activeElement instanceof HTMLElement
-          ? document.activeElement
-          : null;
-      wasOpenRef.current = true;
-    } else if (phase === 'closed' && wasOpenRef.current) {
-      wasOpenRef.current = false;
-      const el = prevFocusRef.current;
-      prevFocusRef.current = null;
-      if (el && el.isConnected) {
-        requestAnimationFrame(() => el.focus());
-      }
-    }
-  }, [phase]);
-
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (phase === 'welcome') {
-      const raf = requestAnimationFrame(() => startBtnRef.current?.focus());
-      return () => cancelAnimationFrame(raf);
-    }
-    if (phase === 'spotlight') {
-      const raf = requestAnimationFrame(() => nextBtnRef.current?.focus());
-      return () => cancelAnimationFrame(raf);
+      wasOpenRef.current = true;
+      startBtnRef.current?.focus();
+    } else if (phase === 'spotlight') {
+      wasOpenRef.current = true;
+      nextBtnRef.current?.focus({ preventScroll: true });
+    } else if (phase === 'closed' && wasOpenRef.current) {
+      // The original button can lose focus when its parent becomes inert.
+      wasOpenRef.current = false;
+      document.querySelector<HTMLElement>('[data-tour-trigger]')?.focus();
     }
   }, [phase, safeIdx]);
 
@@ -271,6 +255,7 @@ export function OnboardingTour({
     if (phase !== 'welcome' && phase !== 'spotlight') return;
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === 'Tab') {
         const container =
           phase === 'welcome' ? welcomeDialogRef.current : cardRef.current;
@@ -338,7 +323,7 @@ export function OnboardingTour({
       >
         <div
           ref={welcomeDialogRef}
-          className="w-full max-w-[340px] rounded-[2px] border border-[#2D313A] bg-[#141619] p-4 shadow-2xl"
+          className="max-h-full w-full max-w-[340px] overflow-y-auto rounded-[2px] border border-[#2D313A] bg-[#141619] p-4 shadow-2xl"
           onClick={(e) => e.stopPropagation()}
         >
           <div className="flex items-center justify-between gap-2">
@@ -420,6 +405,7 @@ export function OnboardingTour({
       role="dialog"
       aria-modal="true"
       aria-labelledby="onboarding-step-title"
+      aria-describedby="onboarding-step-desc"
     >
       {hole ? (
         <>
@@ -474,7 +460,7 @@ export function OnboardingTour({
       {/* Floating Coachmark Card */}
       <div
         ref={cardRef}
-        className="fixed z-50 w-[264px] max-w-[calc(100vw-24px)] rounded-[2px] border border-[#3B82F6]/60 bg-[#141619] p-3 shadow-2xl transition-all duration-150"
+        className="fixed z-50 max-h-[calc(100vh-24px)] w-[264px] max-w-[calc(100vw-24px)] overflow-y-auto rounded-[2px] border border-[#3B82F6]/60 bg-[#141619] p-3 shadow-2xl transition-all duration-150"
         style={{ left: cardPos.left, top: cardPos.top }}
       >
         <div className="flex items-center justify-between gap-2">
@@ -503,15 +489,17 @@ export function OnboardingTour({
           </button>
         </div>
 
-        <h3
-          id="onboarding-step-title"
-          className="mt-1 text-xs font-bold text-[#F3F4F6]"
-        >
-          {activeStep.title}
-        </h3>
-        <p className="mt-1 text-[11px] leading-snug text-[#9CA3AF]">
-          {activeStep.desc}
-        </p>
+        <div aria-live="polite" aria-atomic="true">
+          <h3
+            id="onboarding-step-title"
+            className="mt-1 text-xs font-bold text-[#F3F4F6]"
+          >
+            {activeStep.title}
+          </h3>
+          <p id="onboarding-step-desc" className="mt-1 text-[11px] leading-snug text-[#9CA3AF]">
+            {activeStep.desc}
+          </p>
+        </div>
 
         <div className="mt-3 flex items-center justify-between">
           <button
