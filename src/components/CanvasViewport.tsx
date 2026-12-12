@@ -1,5 +1,4 @@
 import {
-  AlertCircle,
   ChevronLeft,
   ChevronRight,
   Crop,
@@ -18,7 +17,6 @@ import {
   type DragEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
-  type WheelEvent as ReactWheelEvent,
 } from 'react';
 import { getAnimationMeta } from '../lib/animations/registry';
 import { renderEmojiFrame } from '../lib/animations/renderer';
@@ -28,45 +26,32 @@ import { rgbToHex } from '../lib/processing/backgroundRemove';
 import { prepareMediaSource, type PreparedSource } from '../lib/processing/preprocess';
 import type { AiCutoutStatus } from '../hooks/useEmojiStudio';
 import type {
-  CutoutMaskData,
   EditorSettings,
   GifExportResult,
   LoadedMedia,
   PngExportResult,
   PreviewTheme,
 } from '../types/emoji';
-import { MaskEditorCanvas } from './MaskEditorCanvas';
 
 interface CanvasViewportProps {
   media: LoadedMedia | null;
-  rawBaseCanvas: HTMLCanvasElement | null;
   prepared: PreparedSource | null;
   settings: EditorSettings;
   previewTheme: PreviewTheme;
+  sourceView: 'live' | 'encoded';
   eyedropperActive: boolean;
-  maskEditMode: boolean;
   hasOpaqueBg: boolean;
-  cutoutMask: CutoutMaskData | null;
-  maskRevision: number;
   aiCutoutStatus: AiCutoutStatus;
-  canUndoMask: boolean;
-  canRedoMask: boolean;
   loadingFile: boolean;
-  loadError: string | null;
   gifResult: GifExportResult | null;
   pngResult: PngExportResult | null;
   onChangeTheme: (theme: PreviewTheme) => void;
+  onChangeSourceView: (view: 'live' | 'encoded') => void;
   onOpenCropEditor: () => void;
   onToggleEyedropper: (active: boolean) => void;
   onPickBgColor: (hex: string) => void;
   onRunAutoCutout: () => void;
   onOpenMaskBrush: () => void;
-  onExitMaskEdit: () => void;
-  onPushMaskUndoSnapshot: () => void;
-  onMaskMutated: () => void;
-  onUndoMask: () => void;
-  onRedoMask: () => void;
-  onResetManualBrush: () => void;
   onUpdateSettings: (patch: Partial<EditorSettings>) => void;
   onFileSelected: (file: File) => void;
   onPickNewFile: () => void;
@@ -75,34 +60,23 @@ interface CanvasViewportProps {
 
 export function CanvasViewport({
   media,
-  rawBaseCanvas,
   prepared,
   settings,
   previewTheme,
+  sourceView,
   eyedropperActive,
-  maskEditMode,
   hasOpaqueBg,
-  cutoutMask,
-  maskRevision,
   aiCutoutStatus,
-  canUndoMask,
-  canRedoMask,
   loadingFile,
-  loadError,
   gifResult,
   pngResult,
   onChangeTheme,
+  onChangeSourceView,
   onOpenCropEditor,
   onToggleEyedropper,
   onPickBgColor,
   onRunAutoCutout,
   onOpenMaskBrush,
-  onExitMaskEdit,
-  onPushMaskUndoSnapshot,
-  onMaskMutated,
-  onUndoMask,
-  onRedoMask,
-  onResetManualBrush,
   onUpdateSettings,
   onFileSelected,
   onPickNewFile,
@@ -110,10 +84,13 @@ export function CanvasViewport({
 }: CanvasViewportProps) {
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [isPlaying, setIsPlaying] = useState(true);
-  const [sourceView, setSourceView] = useState<'live' | 'encoded'>('live');
   const [zoomPct, setZoomPct] = useState<100 | 200 | 300>(200);
   const [progress, setProgress] = useState(0);
   const [isDraggingOffset, setIsDraggingOffset] = useState(false);
+
+  const artboardWellRef = useRef<HTMLDivElement | null>(null);
+  const scaleRef = useRef(settings.scale);
+  scaleRef.current = settings.scale;
 
   const dragOriginRef = useRef<{
     clientX: number;
@@ -133,8 +110,65 @@ export function CanvasViewport({
   // Raw un-removed source for accurate eyedropper sampling
   const rawPreparedForEyedropper = useMemo(() => {
     if (!media || !eyedropperActive) return null;
-    return prepareMediaSource(media, { ...settings, bgRemoveMode: 'none' });
-  }, [media, eyedropperActive, settings]);
+    return prepareMediaSource(media, {
+      animation: 'spin',
+      cropRect: settings.cropRect,
+      selectedGifFrameIndex: settings.selectedGifFrameIndex,
+      cutoutEnabled: settings.cutoutEnabled,
+      cutoutThreshold: settings.cutoutThreshold,
+      cutoutExpandPx: settings.cutoutExpandPx,
+      cutoutFeatherPx: settings.cutoutFeatherPx,
+      bgRemoveMode: 'none',
+      bgColorHex: settings.bgColorHex,
+      bgTolerance: settings.bgTolerance,
+      bgEdgeCleanup: settings.bgEdgeCleanup,
+      brightness: settings.brightness,
+      contrast: settings.contrast,
+      saturation: settings.saturation,
+      hueShift: settings.hueShift,
+      autoTrim: settings.autoTrim,
+      outlineMode: settings.outlineMode,
+      outlineColor: settings.outlineColor,
+      outlineWidth: settings.outlineWidth,
+    });
+  }, [
+    media,
+    eyedropperActive,
+    settings.cropRect,
+    settings.selectedGifFrameIndex,
+    settings.cutoutEnabled,
+    settings.cutoutThreshold,
+    settings.cutoutExpandPx,
+    settings.cutoutFeatherPx,
+    settings.bgColorHex,
+    settings.bgTolerance,
+    settings.bgEdgeCleanup,
+    settings.brightness,
+    settings.contrast,
+    settings.saturation,
+    settings.hueShift,
+    settings.autoTrim,
+    settings.outlineMode,
+    settings.outlineColor,
+    settings.outlineWidth,
+  ]);
+
+  // Native non-passive wheel listener to prevent browser page zoom on Cmd/Ctrl+Wheel
+  useEffect(() => {
+    const el = artboardWellRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 0.04 : -0.04;
+      const nextScale = Number(
+        Math.max(0.4, Math.min(2.0, scaleRef.current + delta)).toFixed(2),
+      );
+      onUpdateSettings({ scale: nextScale });
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [media, onUpdateSettings]);
 
   const meta = getAnimationMeta(settings.animation);
   const schedule = computeFrameSchedule(
@@ -220,26 +254,6 @@ export function CanvasViewport({
     eyedropperActive,
   ]);
 
-  // Interactive full-frame mask brush editor mode
-  if (media && maskEditMode && rawBaseCanvas && cutoutMask) {
-    return (
-      <MaskEditorCanvas
-        rawBaseCanvas={rawBaseCanvas}
-        cutoutMask={cutoutMask}
-        maskRevision={maskRevision}
-        settings={settings}
-        canUndo={canUndoMask}
-        canRedo={canRedoMask}
-        onPushUndoSnapshot={onPushMaskUndoSnapshot}
-        onMaskMutated={onMaskMutated}
-        onUndo={onUndoMask}
-        onRedo={onRedoMask}
-        onResetManualBrush={onResetManualBrush}
-        onExit={onExitMaskEdit}
-      />
-    );
-  }
-
   // Empty Workspace Drop Frame
   if (!media || !prepared) {
     const handleDrop = (e: DragEvent<HTMLDivElement>) => {
@@ -260,13 +274,6 @@ export function CanvasViewport({
         onDrop={handleDrop}
       >
         <div className="w-full max-w-md space-y-4">
-          {loadError && (
-            <div className="flex items-start gap-2.5 border border-[#7F1D1D] bg-[#2A1215] px-3 py-2.5 text-xs text-[#FCA5A5]">
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#F87171]" />
-              <span>{loadError}</span>
-            </div>
-          )}
-
           <div
             className={`border border-dashed p-8 text-center transition rounded-[2px] ${
               isDraggingFile
@@ -340,7 +347,8 @@ export function CanvasViewport({
     sourceView === 'encoded' && Boolean(encodedSrc) && !eyedropperActive;
 
   const displayPx = Math.round(128 * (zoomPct / 100));
-  const splitDisplayPx = 192;
+  const splitDisplayPx =
+    zoomPct === 100 ? 128 : zoomPct === 200 ? 192 : 288;
 
   const stageBgClass =
     previewTheme === 'light'
@@ -381,7 +389,9 @@ export function CanvasViewport({
   const handlePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     const origin = dragOriginRef.current;
     if (!origin) return;
-    const scaleDiv = zoomPct / 100;
+    const activeDisplayPx =
+      previewTheme === 'split' && !eyedropperActive ? splitDisplayPx : displayPx;
+    const scaleDiv = activeDisplayPx / 128;
     let nextX = Math.round(
       origin.startOffsetX + (e.clientX - origin.clientX) / scaleDiv,
     );
@@ -399,16 +409,6 @@ export function CanvasViewport({
   const handlePointerUp = () => {
     dragOriginRef.current = null;
     setIsDraggingOffset(false);
-  };
-
-  const handleWheel = (e: ReactWheelEvent<HTMLDivElement>) => {
-    if (!e.ctrlKey && !e.metaKey) return;
-    e.preventDefault();
-    const delta = e.deltaY < 0 ? 0.04 : -0.04;
-    const nextScale = Number(
-      Math.max(0.4, Math.min(2.0, settings.scale + delta)).toFixed(2),
-    );
-    onUpdateSettings({ scale: nextScale });
   };
 
   const handleEyedropperClick = (e: ReactMouseEvent<HTMLCanvasElement>) => {
@@ -434,26 +434,26 @@ export function CanvasViewport({
   return (
     <main className="flex min-w-0 flex-1 flex-col bg-[#0D0E10]">
       {/* Viewport Toolbar */}
-      <div className="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#26292E] bg-[#141619] px-3 py-1.5 text-[11px]">
-        <div className="flex items-center gap-1">
+      <div className="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-[#26292E] bg-[#141619] px-2 py-1.5 text-[10.5px] xl:px-3">
+        <div className="flex items-center gap-0.5">
           <button
             type="button"
             onClick={() => onToggleEyedropper(false)}
-            className={`inline-flex h-6 items-center gap-1 rounded-[2px] px-2 font-medium transition ${
+            className={`inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 font-medium transition ${
               !eyedropperActive
                 ? 'bg-[#23272F] text-white'
                 : 'text-[#9CA3AF] hover:text-white'
             }`}
           >
-            <Move className="h-3 w-3" />
+            <Move className="h-3 w-3 shrink-0" />
             配置
           </button>
           <button
             type="button"
             onClick={onOpenCropEditor}
-            className="inline-flex h-6 items-center gap-1 rounded-[2px] px-2 font-medium text-[#9CA3AF] transition hover:bg-[#1E2128] hover:text-white"
+            className="inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 font-medium text-[#9CA3AF] transition hover:bg-[#1E2128] hover:text-white"
           >
-            <Crop className="h-3 w-3" />
+            <Crop className="h-3 w-3 shrink-0" />
             トリミング
             {settings.cropRect && (
               <span
@@ -465,26 +465,29 @@ export function CanvasViewport({
           <button
             type="button"
             onClick={() => onToggleEyedropper(!eyedropperActive)}
-            className={`inline-flex h-6 items-center gap-1 rounded-[2px] px-2 font-medium transition ${
+            className={`inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 font-medium transition ${
               eyedropperActive
                 ? 'bg-[#2563EB] text-white'
                 : 'text-[#9CA3AF] hover:bg-[#1E2128] hover:text-white'
             }`}
           >
-            <Pipette className="h-3 w-3" />
-            背景スポイト
+            <Pipette className="h-3 w-3 shrink-0" />
+            <span className="2xl:hidden">スポイト</span>
+            <span className="hidden 2xl:inline">背景スポイト</span>
           </button>
           <button
             type="button"
             onClick={onOpenMaskBrush}
-            className="inline-flex h-6 items-center gap-1 rounded-[2px] px-2 font-medium text-[#9CA3AF] transition hover:bg-[#1E2128] hover:text-white"
+            title="切り抜きエディタ（自動選択・なげなわ・矩形・ブラシ）"
+            className="inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 font-medium text-[#9CA3AF] transition hover:bg-[#1E2128] hover:text-white"
           >
-            <Scissors className="h-3 w-3" />
-            切り抜きブラシ
+            <Scissors className="h-3 w-3 shrink-0" />
+            <span className="2xl:hidden">切り抜き</span>
+            <span className="hidden 2xl:inline">切り抜き編集</span>
           </button>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
           <div className="flex rounded-[2px] border border-[#26292E] bg-[#0D0E10] p-0.5">
             {(
               [
@@ -498,7 +501,7 @@ export function CanvasViewport({
                 key={t.id}
                 type="button"
                 onClick={() => onChangeTheme(t.id)}
-                className={`h-5 rounded-[2px] px-2 text-[10px] font-medium ${
+                className={`h-5 whitespace-nowrap rounded-[2px] px-1.5 text-[10px] font-medium ${
                   previewTheme === t.id
                     ? 'bg-[#23272F] text-white'
                     : 'text-[#9CA3AF] hover:text-white'
@@ -512,8 +515,8 @@ export function CanvasViewport({
           <div className="flex rounded-[2px] border border-[#26292E] bg-[#0D0E10] p-0.5">
             <button
               type="button"
-              onClick={() => setSourceView('live')}
-              className={`h-5 rounded-[2px] px-2 text-[10px] font-medium ${
+              onClick={() => onChangeSourceView('live')}
+              className={`h-5 whitespace-nowrap rounded-[2px] px-1.5 text-[10px] font-medium ${
                 sourceView === 'live'
                   ? 'bg-[#23272F] text-white'
                   : 'text-[#9CA3AF] hover:text-white'
@@ -523,8 +526,8 @@ export function CanvasViewport({
             </button>
             <button
               type="button"
-              onClick={() => setSourceView('encoded')}
-              className={`h-5 rounded-[2px] px-2 text-[10px] font-medium ${
+              onClick={() => onChangeSourceView('encoded')}
+              className={`h-5 whitespace-nowrap rounded-[2px] px-1.5 text-[10px] font-medium ${
                 sourceView === 'encoded'
                   ? 'bg-[#2563EB] text-white'
                   : 'text-[#9CA3AF] hover:text-white'
@@ -541,7 +544,7 @@ export function CanvasViewport({
               key={z}
               type="button"
               onClick={() => setZoomPct(z)}
-              className={`h-5 rounded-[2px] px-1.5 font-mono text-[10px] tabular-nums ${
+              className={`h-5 whitespace-nowrap rounded-[2px] px-1.5 font-mono text-[10px] tabular-nums ${
                 zoomPct === z
                   ? 'bg-[#23272F] text-white'
                   : 'text-[#9CA3AF] hover:text-white'
@@ -555,8 +558,8 @@ export function CanvasViewport({
 
       {/* Main Interactive Artboard Well */}
       <div
+        ref={artboardWellRef}
         className="relative flex flex-1 flex-col items-center justify-center overflow-hidden bg-[#0D0E10] p-4"
-        onWheel={handleWheel}
       >
         {aiCutoutStatus.running && (
           <div className="mb-3 flex w-full max-w-sm flex-col gap-1.5 border border-[#3B82F6] bg-[#131E33] px-3 py-2 text-[11px] text-[#BFDBFE]">
@@ -592,7 +595,7 @@ export function CanvasViewport({
                 onClick={onOpenMaskBrush}
                 className="inline-flex h-6 items-center rounded-[2px] border border-[#2D313A] bg-[#1C1F24] px-2 text-[10px] font-medium text-[#D1D5DB] hover:bg-[#23272E]"
               >
-                手動ブラシ
+                手動で切り抜く
               </button>
             </div>
           )}
@@ -725,8 +728,34 @@ export function CanvasViewport({
             <span className="font-mono text-[9px] font-semibold tracking-wider text-[#6B7280] uppercase">
               Dark
             </span>
-            <canvas ref={dark32Ref} className="h-8 w-8" title="32×32 リアクション" />
-            <canvas ref={dark22Ref} className="h-[22px] w-[22px]" title="22×22 本文" />
+            <canvas
+              ref={dark32Ref}
+              className={showEncodedImg ? 'hidden' : 'h-8 w-8'}
+              title="32×32 リアクション"
+            />
+            {showEncodedImg && encodedSrc && (
+              <img
+                src={encodedSrc}
+                alt=""
+                className="h-8 w-8 select-none object-contain"
+                title="32×32 リアクション (出力)"
+                draggable={false}
+              />
+            )}
+            <canvas
+              ref={dark22Ref}
+              className={showEncodedImg ? 'hidden' : 'h-[22px] w-[22px]'}
+              title="22×22 本文"
+            />
+            {showEncodedImg && encodedSrc && (
+              <img
+                src={encodedSrc}
+                alt=""
+                className="h-[22px] w-[22px] select-none object-contain"
+                title="22×22 本文 (出力)"
+                draggable={false}
+              />
+            )}
             {encodedSrc && (
               <span className="inline-flex items-center gap-1 rounded-[2px] border border-[#1D9BD1]/40 bg-[#1164A3]/25 px-1.5 py-0.5 text-[11px] font-medium text-[#E5E7EB]">
                 <img src={encodedSrc} alt="" className="h-4 w-4 object-contain" />
@@ -740,8 +769,34 @@ export function CanvasViewport({
             <span className="font-mono text-[9px] font-semibold tracking-wider text-[#6B7280] uppercase">
               Light
             </span>
-            <canvas ref={light32Ref} className="h-8 w-8" title="32×32 リアクション" />
-            <canvas ref={light22Ref} className="h-[22px] w-[22px]" title="22×22 本文" />
+            <canvas
+              ref={light32Ref}
+              className={showEncodedImg ? 'hidden' : 'h-8 w-8'}
+              title="32×32 リアクション"
+            />
+            {showEncodedImg && encodedSrc && (
+              <img
+                src={encodedSrc}
+                alt=""
+                className="h-8 w-8 select-none object-contain"
+                title="32×32 リアクション (出力)"
+                draggable={false}
+              />
+            )}
+            <canvas
+              ref={light22Ref}
+              className={showEncodedImg ? 'hidden' : 'h-[22px] w-[22px]'}
+              title="22×22 本文"
+            />
+            {showEncodedImg && encodedSrc && (
+              <img
+                src={encodedSrc}
+                alt=""
+                className="h-[22px] w-[22px] select-none object-contain"
+                title="22×22 本文 (出力)"
+                draggable={false}
+              />
+            )}
             {encodedSrc && (
               <span className="inline-flex items-center gap-1 rounded-[2px] border border-[#CBD5E1] bg-[#F1F5F9] px-1.5 py-0.5 text-[11px] font-medium text-[#0F172A]">
                 <img src={encodedSrc} alt="" className="h-4 w-4 object-contain" />

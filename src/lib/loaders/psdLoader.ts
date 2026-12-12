@@ -1,5 +1,110 @@
-import { readPsd, type Layer } from 'ag-psd';
+import type { BlendMode, Layer } from 'ag-psd';
 import type { LoadedMedia, PsdLayerItem } from '../../types/emoji';
+
+export const PSD_MAX_DIMENSION = 1536;
+
+export function computeNormalizedPsdBounds(
+  rawWidth: number,
+  rawHeight: number,
+  maxDim = PSD_MAX_DIMENSION,
+): { width: number; height: number; scale: number } {
+  const safeW = Math.max(1, Math.round(rawWidth));
+  const safeH = Math.max(1, Math.round(rawHeight));
+  const maxSide = Math.max(safeW, safeH);
+  if (maxSide <= maxDim) {
+    return { width: safeW, height: safeH, scale: 1 };
+  }
+  const scale = maxDim / maxSide;
+  return {
+    width: Math.max(1, Math.round(safeW * scale)),
+    height: Math.max(1, Math.round(safeH * scale)),
+    scale,
+  };
+}
+
+export function scaleLayerBounds(
+  left: number,
+  top: number,
+  layerWidth: number,
+  layerHeight: number,
+  scale: number,
+): { left: number; top: number; width: number; height: number } {
+  if (scale >= 1) {
+    return {
+      left: Math.round(left),
+      top: Math.round(top),
+      width: Math.max(1, Math.round(layerWidth)),
+      height: Math.max(1, Math.round(layerHeight)),
+    };
+  }
+  const scaledLeft = Math.round(left * scale);
+  const scaledTop = Math.round(top * scale);
+  const scaledRight = Math.round((left + layerWidth) * scale);
+  const scaledBottom = Math.round((top + layerHeight) * scale);
+  return {
+    left: scaledLeft,
+    top: scaledTop,
+    width: Math.max(1, scaledRight - scaledLeft),
+    height: Math.max(1, scaledBottom - scaledTop),
+  };
+}
+
+export function mapPsdBlendMode(
+  blendMode?: BlendMode | string,
+): GlobalCompositeOperation {
+  switch (blendMode) {
+    case 'multiply':
+      return 'multiply';
+    case 'screen':
+      return 'screen';
+    case 'overlay':
+      return 'overlay';
+    case 'darken':
+      return 'darken';
+    case 'lighten':
+      return 'lighten';
+    case 'color dodge':
+      return 'color-dodge';
+    case 'color burn':
+      return 'color-burn';
+    case 'hard light':
+      return 'hard-light';
+    case 'soft light':
+      return 'soft-light';
+    case 'difference':
+      return 'difference';
+    case 'exclusion':
+      return 'exclusion';
+    case 'hue':
+      return 'hue';
+    case 'saturation':
+      return 'saturation';
+    case 'color':
+      return 'color';
+    case 'luminosity':
+      return 'luminosity';
+    case 'linear dodge':
+      return 'lighter';
+    default:
+      return 'source-over';
+  }
+}
+
+function downscaleCanvas(
+  src: HTMLCanvasElement,
+  targetWidth: number,
+  targetHeight: number,
+): HTMLCanvasElement {
+  const dst = document.createElement('canvas');
+  dst.width = Math.max(1, targetWidth);
+  dst.height = Math.max(1, targetHeight);
+  const ctx = dst.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return src;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(src, 0, 0, dst.width, dst.height);
+  return dst;
+}
 
 function isFullOpaqueCanvas(
   canvas: HTMLCanvasElement,
@@ -30,7 +135,10 @@ function flattenPsdLayers(
   layers: Layer[] | undefined,
   docWidth: number,
   docHeight: number,
+  scale: number,
+  compositeSourceCanvas: HTMLCanvasElement | undefined,
   prefix = '',
+  parentBlendMode: GlobalCompositeOperation = 'source-over',
 ): PsdLayerItem[] {
   if (!layers || layers.length === 0) return [];
   const result: PsdLayerItem[] = [];
@@ -40,20 +148,60 @@ function flattenPsdLayers(
     const name = layer.name || `レイヤー ${idx + 1}`;
     const visible = !layer.hidden;
     const opacity = layer.opacity ?? 1;
+    const mappedBlend = mapPsdBlendMode(layer.blendMode);
+    const effectiveBlend =
+      mappedBlend === 'source-over' ? parentBlendMode : mappedBlend;
 
     if (layer.children && layer.children.length > 0) {
-      const nested = flattenPsdLayers(layer.children, docWidth, docHeight, `${id}-`);
+      const nested = flattenPsdLayers(
+        layer.children,
+        docWidth,
+        docHeight,
+        scale,
+        compositeSourceCanvas,
+        `${id}-`,
+        effectiveBlend,
+      );
       for (const child of nested) {
+        const childVis = visible && child.visible;
         result.push({
           ...child,
-          visible: visible && child.visible,
+          visible: childVis,
+          initialVisible: childVis,
           opacity: opacity * child.opacity,
         });
       }
       return;
     }
 
-    const canvas = layer.canvas ?? null;
+    const rawCanvas = layer.canvas ?? null;
+    const rawLeft = layer.left ?? 0;
+    const rawTop = layer.top ?? 0;
+    let canvas: HTMLCanvasElement | null = null;
+    let left = rawLeft;
+    let top = rawTop;
+
+    if (rawCanvas && rawCanvas.width > 0 && rawCanvas.height > 0) {
+      if (scale < 1) {
+        const scaled = scaleLayerBounds(
+          rawLeft,
+          rawTop,
+          rawCanvas.width,
+          rawCanvas.height,
+          scale,
+        );
+        left = scaled.left;
+        top = scaled.top;
+        canvas = downscaleCanvas(rawCanvas, scaled.width, scaled.height);
+        if (rawCanvas !== compositeSourceCanvas) {
+          rawCanvas.width = 0;
+          rawCanvas.height = 0;
+        }
+      } else {
+        canvas = rawCanvas;
+      }
+    }
+
     const isLikelyBackground =
       /^(background|bg|背景)$/i.test(name.trim()) ||
       (canvas !== null && isFullOpaqueCanvas(canvas, docWidth, docHeight));
@@ -62,9 +210,11 @@ function flattenPsdLayers(
       id,
       name,
       visible,
+      initialVisible: visible,
       opacity,
-      left: layer.left ?? 0,
-      top: layer.top ?? 0,
+      blendMode: effectiveBlend,
+      left,
+      top,
       canvas,
       isLikelyBackground,
     });
@@ -93,6 +243,7 @@ export function compositePsdLayers(
     if (!layer.visible || !layer.canvas || layer.opacity <= 0) continue;
     ctx.save();
     ctx.globalAlpha = Math.max(0, Math.min(1, layer.opacity));
+    ctx.globalCompositeOperation = layer.blendMode ?? 'source-over';
     ctx.drawImage(layer.canvas, layer.left, layer.top);
     ctx.restore();
   }
@@ -100,18 +251,39 @@ export function compositePsdLayers(
   return canvas;
 }
 
-export function loadPsdBuffer(
+export async function loadPsdBuffer(
   buffer: ArrayBuffer,
   fileName: string,
   baseName: string,
-): LoadedMedia {
+): Promise<LoadedMedia> {
+  const { readPsd } = await import('ag-psd');
   const psd = readPsd(buffer);
-  const width = Math.max(1, psd.width);
-  const height = Math.max(1, psd.height);
+  const { width, height, scale } = computeNormalizedPsdBounds(
+    psd.width,
+    psd.height,
+  );
 
-  const psdLayers = flattenPsdLayers(psd.children, width, height);
+  const psdLayers = flattenPsdLayers(
+    psd.children,
+    width,
+    height,
+    scale,
+    psd.canvas,
+  );
+
+  let normalizedComposite: HTMLCanvasElement | undefined;
+  if (psd.canvas && psd.canvas.width > 0 && psd.canvas.height > 0) {
+    if (scale < 1) {
+      normalizedComposite = downscaleCanvas(psd.canvas, width, height);
+      psd.canvas.width = 0;
+      psd.canvas.height = 0;
+    } else {
+      normalizedComposite = psd.canvas;
+    }
+  }
+
   const composite =
-    psd.canvas ??
+    normalizedComposite ??
     (psdLayers.length > 0
       ? compositePsdLayers(width, height, psdLayers)
       : (() => {
@@ -129,6 +301,6 @@ export function loadPsdBuffer(
     height,
     canvas: composite,
     psdLayers,
-    psdCompositeCanvas: psd.canvas ?? undefined,
+    psdCompositeCanvas: normalizedComposite,
   };
 }

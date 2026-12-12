@@ -1,8 +1,6 @@
 import type { LoadedMedia, SourceFormat } from '../../types/emoji';
 import { loadAiOrPdf } from './aiPdfLoader';
-import { loadGifBuffer } from './gifLoader';
 import { loadHeicFile } from './heicLoader';
-import { loadPsdBuffer } from './psdLoader';
 import { loadRasterOrSvg } from './rasterLoader';
 
 export function sanitizeEmojiName(fileName: string): string {
@@ -64,11 +62,13 @@ export async function loadMediaFile(file: File): Promise<LoadedMedia> {
 
   if (format === 'psd') {
     const buffer = await file.arrayBuffer();
+    const { loadPsdBuffer } = await import('./psdLoader');
     return loadPsdBuffer(buffer, file.name, baseName);
   }
 
   if (format === 'gif') {
     const buffer = await file.arrayBuffer();
+    const { loadGifBuffer } = await import('./gifLoader');
     return loadGifBuffer(new Uint8Array(buffer), file.name, baseName);
   }
 

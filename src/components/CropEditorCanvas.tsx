@@ -339,7 +339,7 @@ export function CropEditorCanvas({
             </button>
           </div>
 
-          <div className="flex items-center gap-1 border-l border-[#26292E] pl-2">
+          <div className="flex items-center gap-1 sm:border-l sm:border-[#26292E] sm:pl-2">
             <button
               type="button"
               onClick={handleSelectCenterSquare}
@@ -360,7 +360,7 @@ export function CropEditorCanvas({
           </div>
 
           {media.pageCount && media.pageCount > 1 && onSelectPdfPage && (
-            <div className="flex items-center gap-1 border-l border-[#26292E] pl-2">
+            <div className="flex items-center gap-1 sm:border-l sm:border-[#26292E] sm:pl-2">
               <span className="text-[10px] text-[#9CA3AF]">アートボード</span>
               {Array.from({ length: media.pageCount }, (_, i) => (
                 <button

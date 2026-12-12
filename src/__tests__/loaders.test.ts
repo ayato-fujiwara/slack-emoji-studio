@@ -5,7 +5,18 @@ import { describe, expect, it } from 'vitest';
 import { encodeFramesToGifBytes } from '../lib/export/gifEncoder';
 import { hasPdfHeader } from '../lib/loaders/aiPdfLoader';
 import { hasHeicHeader } from '../lib/loaders/heicLoader';
+import {
+  computeNormalizedPsdBounds,
+  mapPsdBlendMode,
+  PSD_MAX_DIMENSION,
+  scaleLayerBounds,
+} from '../lib/loaders/psdLoader';
 import { detectFormat, sanitizeEmojiName } from '../lib/loaders';
+import {
+  getUncroppedBaseCanvas,
+  isPsdLayerVisibilityUnmodified,
+} from '../lib/processing/preprocess';
+import type { LoadedMedia, PsdLayerItem } from '../types/emoji';
 
 describe('media format loaders & parsers', () => {
   it('validates PDF-compatible .ai header and rejects legacy non-PDF headers', () => {
@@ -115,5 +126,79 @@ describe('media format loaders & parsers', () => {
     ]);
     expect(hasHeicHeader(validHeicBytes)).toBe(true);
     expect(hasHeicHeader(new TextEncoder().encode('%PDF-1.6'))).toBe(false);
+  });
+
+  it('normalizes oversized PSD bounds, aligns scaled layer edges, and maps blend modes', () => {
+    const norm = computeNormalizedPsdBounds(4000, 3000);
+    expect(norm.width).toBe(PSD_MAX_DIMENSION);
+    expect(norm.height).toBe(1152);
+    expect(norm.scale).toBeCloseTo(1536 / 4000, 6);
+
+    const small = computeNormalizedPsdBounds(800, 600);
+    expect(small).toEqual({ width: 800, height: 600, scale: 1 });
+
+    // Adjacent tiles remain seamless with zero 1px gap
+    const leftTile = scaleLayerBounds(0, 0, 2000, 3000, norm.scale);
+    const rightTile = scaleLayerBounds(2000, 0, 2000, 3000, norm.scale);
+    expect(leftTile.left + leftTile.width).toBe(rightTile.left);
+    expect(rightTile.left + rightTile.width).toBe(norm.width);
+
+    expect(mapPsdBlendMode('multiply')).toBe('multiply');
+    expect(mapPsdBlendMode('color dodge')).toBe('color-dodge');
+    expect(mapPsdBlendMode('linear dodge')).toBe('lighter');
+    expect(mapPsdBlendMode('pass through')).toBe('source-over');
+    expect(mapPsdBlendMode(undefined)).toBe('source-over');
+  });
+
+  it('preserves psdCompositeCanvas when layer visibility is unmodified', () => {
+    const compositeCanvas = { id: 'psd-composite' } as unknown as HTMLCanvasElement;
+    const baseCanvas = { id: 'base' } as unknown as HTMLCanvasElement;
+    const layers: PsdLayerItem[] = [
+      {
+        id: '0',
+        name: 'BG',
+        visible: true,
+        initialVisible: true,
+        opacity: 1,
+        blendMode: 'source-over',
+        left: 0,
+        top: 0,
+        canvas: null,
+        isLikelyBackground: true,
+      },
+      {
+        id: '1',
+        name: 'Glow',
+        visible: true,
+        initialVisible: true,
+        opacity: 0.8,
+        blendMode: 'screen',
+        left: 0,
+        top: 0,
+        canvas: null,
+        isLikelyBackground: false,
+      },
+    ];
+
+    const media: LoadedMedia = {
+      fileName: 'art.psd',
+      baseName: 'art',
+      format: 'psd',
+      width: 128,
+      height: 128,
+      canvas: baseCanvas,
+      psdLayers: layers,
+      psdCompositeCanvas: compositeCanvas,
+    };
+
+    expect(isPsdLayerVisibilityUnmodified(layers)).toBe(true);
+    expect(getUncroppedBaseCanvas(media, { selectedGifFrameIndex: 0 })).toBe(
+      compositeCanvas,
+    );
+
+    const toggledLayers = layers.map((l, idx) =>
+      idx === 0 ? { ...l, visible: false } : l,
+    );
+    expect(isPsdLayerVisibilityUnmodified(toggledLayers)).toBe(false);
   });
 });

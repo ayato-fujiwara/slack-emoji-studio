@@ -14,7 +14,9 @@ export interface PsdLayerItem {
   id: string;
   name: string;
   visible: boolean;
+  initialVisible?: boolean;
   opacity: number;
+  blendMode?: GlobalCompositeOperation;
   left: number;
   top: number;
   canvas: HTMLCanvasElement | null;
@@ -39,6 +41,7 @@ export interface LoadedMedia {
   renderPage?: (pageIndex: number) => Promise<HTMLCanvasElement>;
   psdLayers?: PsdLayerItem[];
   psdCompositeCanvas?: HTMLCanvasElement;
+  dispose?: () => void;
 }
 
 export type AnimationId =

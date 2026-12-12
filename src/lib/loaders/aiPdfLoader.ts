@@ -82,7 +82,13 @@ export async function loadAiOrPdf(
     return canvas;
   };
 
-  const firstCanvas = await renderPage(0);
+  let firstCanvas: HTMLCanvasElement;
+  try {
+    firstCanvas = await renderPage(0);
+  } catch (err) {
+    void pdf.destroy().catch(() => {});
+    throw err;
+  }
 
   return {
     fileName,
@@ -94,5 +100,8 @@ export async function loadAiOrPdf(
     pageCount: pdf.numPages,
     currentPage: 0,
     renderPage,
+    dispose: () => {
+      void pdf.destroy().catch(() => {});
+    },
   };
 }

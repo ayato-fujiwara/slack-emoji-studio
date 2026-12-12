@@ -1,7 +1,9 @@
+import { AlertCircle, X } from 'lucide-react';
 import { useEffect, useRef, type ChangeEvent, type DragEvent } from 'react';
 import { CanvasViewport } from './components/CanvasViewport';
 import { CropEditorCanvas } from './components/CropEditorCanvas';
 import { InspectorDock } from './components/InspectorDock';
+import { MaskEditorCanvas } from './components/MaskEditorCanvas';
 import { MotionPresetDock } from './components/MotionPresetDock';
 import { SpeedMatrixView } from './components/SpeedMatrixView';
 import { TopBar } from './components/TopBar';
@@ -17,12 +19,15 @@ export function App() {
     settings,
     autoEmojiName,
     isCustomEmojiName,
+    hasCustomDuration,
     setCustomEmojiName,
     resetEmojiNameToAuto,
     activeTab,
     setActiveTab,
     previewTheme,
     setPreviewTheme,
+    sourceView,
+    setSourceView,
     eyedropperActive,
     setEyedropperActive,
     pickBgColorFromHex,
@@ -44,12 +49,14 @@ export function App() {
     notifyMaskMutated,
     undoMask,
     redoMask,
+    invertMask,
     resetManualBrush,
     clearCutoutMask,
     canUndoMask,
     canRedoMask,
     loadingFile,
     loadError,
+    dismissLoadError,
     gifResult,
     pngResult,
     isEncoding,
@@ -145,37 +152,46 @@ export function App() {
         onDownloadZipPack={downloadStarterZip}
       />
 
+      {loadError && (
+        <div
+          role="alert"
+          className="flex shrink-0 items-center justify-between gap-3 border-b border-[#7F1D1D] bg-[#2A1215] px-3 py-2 text-xs text-[#FCA5A5]"
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0 text-[#F87171]" />
+            <span className="break-words">{loadError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={dismissLoadError}
+            aria-label="エラーを閉じる"
+            className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[#FCA5A5] transition hover:bg-[#451A1F] hover:text-white"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       {!media ? (
         <CanvasViewport
           media={null}
-          rawBaseCanvas={null}
           prepared={null}
           settings={settings}
           previewTheme={previewTheme}
+          sourceView={sourceView}
           eyedropperActive={false}
-          maskEditMode={false}
           hasOpaqueBg={false}
-          cutoutMask={null}
-          maskRevision={0}
           aiCutoutStatus={aiCutoutStatus}
-          canUndoMask={false}
-          canRedoMask={false}
           loadingFile={loadingFile}
-          loadError={loadError}
           gifResult={null}
           pngResult={null}
           onChangeTheme={setPreviewTheme}
+          onChangeSourceView={setSourceView}
           onOpenCropEditor={openCropEditor}
           onToggleEyedropper={setEyedropperActive}
           onPickBgColor={pickBgColorFromHex}
           onRunAutoCutout={runAutoCutout}
           onOpenMaskBrush={openMaskBrushEditor}
-          onExitMaskEdit={() => setMaskEditMode(false)}
-          onPushMaskUndoSnapshot={pushMaskUndoSnapshot}
-          onMaskMutated={notifyMaskMutated}
-          onUndoMask={undoMask}
-          onRedoMask={redoMask}
-          onResetManualBrush={resetManualBrush}
           onUpdateSettings={updateSettings}
           onFileSelected={handleLoadFile}
           onPickNewFile={openFilePicker}
@@ -191,6 +207,23 @@ export function App() {
           onSkipOrCancel={skipOrCancelCrop}
           onSelectPdfPage={selectPdfPage}
         />
+      ) : maskEditMode && rawBaseCanvas && cutoutMask ? (
+        <MaskEditorCanvas
+          rawBaseCanvas={rawBaseCanvas}
+          cutoutMask={cutoutMask}
+          maskRevision={maskRevision}
+          settings={settings}
+          canUndo={canUndoMask}
+          canRedo={canRedoMask}
+          onPushUndoSnapshot={() => pushMaskUndoSnapshot(false)}
+          onMaskMutated={notifyMaskMutated}
+          onUndo={undoMask}
+          onRedo={redoMask}
+          onInvertMask={invertMask}
+          onResetManualBrush={resetManualBrush}
+          onUpdateSettings={updateSettings}
+          onExit={() => setMaskEditMode(false)}
+        />
       ) : !prepared ? null : activeTab === 'editor' ? (
         <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
           <MotionPresetDock
@@ -198,6 +231,7 @@ export function App() {
             prepared={prepared}
             settings={settings}
             previewTheme={previewTheme}
+            hasCustomDuration={hasCustomDuration}
             onSelectAnimation={(anim) => {
               setMaskEditMode(false);
               selectAnimation(anim);
@@ -206,34 +240,23 @@ export function App() {
 
           <CanvasViewport
             media={media}
-            rawBaseCanvas={rawBaseCanvas}
             prepared={prepared}
             settings={settings}
             previewTheme={previewTheme}
+            sourceView={sourceView}
             eyedropperActive={eyedropperActive}
-            maskEditMode={maskEditMode}
             hasOpaqueBg={hasOpaqueBg}
-            cutoutMask={cutoutMask}
-            maskRevision={maskRevision}
             aiCutoutStatus={aiCutoutStatus}
-            canUndoMask={canUndoMask}
-            canRedoMask={canRedoMask}
             loadingFile={loadingFile}
-            loadError={loadError}
             gifResult={gifResult}
             pngResult={pngResult}
             onChangeTheme={setPreviewTheme}
+            onChangeSourceView={setSourceView}
             onOpenCropEditor={openCropEditor}
             onToggleEyedropper={setEyedropperActive}
             onPickBgColor={pickBgColorFromHex}
             onRunAutoCutout={runAutoCutout}
             onOpenMaskBrush={openMaskBrushEditor}
-            onExitMaskEdit={() => setMaskEditMode(false)}
-            onPushMaskUndoSnapshot={pushMaskUndoSnapshot}
-            onMaskMutated={notifyMaskMutated}
-            onUndoMask={undoMask}
-            onRedoMask={redoMask}
-            onResetManualBrush={resetManualBrush}
             onUpdateSettings={updateSettings}
             onFileSelected={handleLoadFile}
             onPickNewFile={openFilePicker}
@@ -243,11 +266,15 @@ export function App() {
           <InspectorDock
             media={media}
             settings={settings}
+            autoEmojiName={autoEmojiName}
+            isCustomEmojiName={isCustomEmojiName}
             gifResult={gifResult}
             eyedropperActive={eyedropperActive}
             maskEditMode={maskEditMode}
             cutoutMask={cutoutMask}
             aiCutoutStatus={aiCutoutStatus}
+            onChangeEmojiName={setCustomEmojiName}
+            onResetEmojiName={resetEmojiNameToAuto}
             onOpenCropEditor={openCropEditor}
             onClearCrop={clearCrop}
             onToggleEyedropper={setEyedropperActive}

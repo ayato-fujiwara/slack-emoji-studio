@@ -21,6 +21,7 @@ interface MotionPresetDockProps {
   prepared: PreparedSource;
   settings: EditorSettings;
   previewTheme: PreviewTheme;
+  hasCustomDuration: boolean;
   onSelectAnimation: (id: AnimationId) => void;
 }
 
@@ -31,6 +32,7 @@ export function MotionPresetDock({
   prepared,
   settings,
   previewTheme,
+  hasCustomDuration,
   onSelectAnimation,
 }: MotionPresetDockProps) {
   const [categoryFilter, setCategoryFilter] = useState<'all' | AnimationCategory>(
@@ -67,7 +69,9 @@ export function MotionPresetDock({
           if (!ctx) continue;
 
           const durSec =
-            preset.id === 'spin' ? settings.durationSec : preset.defaultDurationSec;
+            preset.id === settings.animation || hasCustomDuration
+              ? settings.durationSec
+              : preset.defaultDurationSec;
           const durMs = Math.max(180, durSec * 1000);
           const progress = preset.isAnimated ? ((now - start) % durMs) / durMs : 0;
 
@@ -85,7 +89,7 @@ export function MotionPresetDock({
     // Draw initial frame immediately before rAF ticks
     renderAll(performance.now() + 50);
     return () => cancelAnimationFrame(rafId);
-  }, [sprite, visiblePresets, settings]);
+  }, [sprite, visiblePresets, settings, hasCustomDuration]);
 
   const tileStageClass =
     previewTheme === 'light'
@@ -95,7 +99,7 @@ export function MotionPresetDock({
         : 'bg-[#1A1D21]';
 
   return (
-    <aside className="flex w-full shrink-0 flex-col border-b border-[#26292E] bg-[#141619] lg:w-[272px] lg:border-r lg:border-b-0">
+    <aside className="flex w-full shrink-0 flex-col border-b border-[#26292E] bg-[#141619] lg:w-[268px] xl:w-[272px] lg:border-r lg:border-b-0">
       <div className="flex h-8 shrink-0 items-center justify-between border-b border-[#26292E] px-2.5">
         <span className="text-[10px] font-bold tracking-[0.08em] text-[#9CA3AF] uppercase">
           モーション一覧
@@ -106,11 +110,11 @@ export function MotionPresetDock({
       </div>
 
       {/* Category Filter Strip */}
-      <div className="flex flex-wrap gap-1 border-b border-[#26292E] px-2 py-1.5">
+      <div className="flex flex-wrap gap-0.5 border-b border-[#26292E] px-1.5 py-1.5">
         <button
           type="button"
           onClick={() => setCategoryFilter('all')}
-          className={`rounded-[2px] px-1.5 py-0.5 text-[10px] font-medium transition ${
+          className={`whitespace-nowrap rounded-[2px] px-1 py-0.5 text-[9.5px] font-medium tracking-[-0.02em] transition ${
             categoryFilter === 'all'
               ? 'bg-[#2563EB] text-white'
               : 'text-[#9CA3AF] hover:bg-[#1E2128] hover:text-[#E5E7EB]'
@@ -123,7 +127,7 @@ export function MotionPresetDock({
             key={cat.id}
             type="button"
             onClick={() => setCategoryFilter(cat.id)}
-            className={`rounded-[2px] px-1.5 py-0.5 text-[10px] font-medium transition ${
+            className={`whitespace-nowrap rounded-[2px] px-1 py-0.5 text-[9.5px] font-medium tracking-[-0.02em] transition ${
               categoryFilter === cat.id
                 ? 'bg-[#2563EB] text-white'
                 : 'text-[#9CA3AF] hover:bg-[#1E2128] hover:text-[#E5E7EB]'

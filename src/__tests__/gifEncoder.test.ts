@@ -4,6 +4,7 @@ import {
   computeFrameSchedule,
   encodeFramesToGifBytes,
   encodeWithAutoOptimize,
+  sampleOriginalFrameIndices,
 } from '../lib/export/gifEncoder';
 import {
   SLACK_EMOJI_MAX_BYTES,
@@ -125,5 +126,72 @@ describe('GIF89a encoder & Slack 128KB verifier', () => {
     const slow = computeFrameSchedule(3.0, 'auto', 20);
     expect(slow.delayMs).toBeGreaterThanOrEqual(20);
     expect(slow.actualDurationSec).toBeCloseTo(3.0, 1);
+  });
+
+  it('samples exact target frame count uniformly for original GIF thinning (e.g. 17 -> 12)', () => {
+    const samples = sampleOriginalFrameIndices(17, 12);
+    expect(samples.length).toBe(12);
+    expect(samples[0].index).toBe(0);
+    expect(samples[samples.length - 1].nextIndex).toBe(17);
+
+    // Strictly increasing indices and contiguous delay partition summing to 17
+    let covered = 0;
+    for (let i = 0; i < samples.length; i++) {
+      if (i > 0) {
+        expect(samples[i].index).toBeGreaterThan(samples[i - 1].index);
+        expect(samples[i].index).toBe(samples[i - 1].nextIndex);
+      }
+      covered += samples[i].nextIndex - samples[i].index;
+    }
+    expect(covered).toBe(17);
+  });
+
+  it('converges strictly <= 128KB even on high-entropy noise and never inflates <6 initial frames', () => {
+    // Pseudo-random per-frame high-entropy pattern
+    let seed = 1337;
+    const nextByte = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return (seed >>> 16) & 0xff;
+    };
+    const rawFrames = Array.from({ length: 5 }, () => {
+      const rgba = new Uint8ClampedArray(128 * 128 * 4);
+      for (let i = 0; i < rgba.length; i += 4) {
+        rgba[i] = nextByte();
+        rgba[i + 1] = nextByte();
+        rgba[i + 2] = nextByte();
+        rgba[i + 3] = 255;
+      }
+      return rgba;
+    });
+
+    const result = encodeWithAutoOptimize({
+      width: 128,
+      height: 128,
+      initialFrameCount: 5,
+      initialMaxColors: 128,
+      perFramePalette: true,
+      dither: false,
+      autoOptimize128KB: true,
+      renderFramesAtCount: (count, quantStep) => {
+        const picked = rawFrames.slice(0, count).map((src) => {
+          const out = new Uint8ClampedArray(src.length);
+          for (let i = 0; i < src.length; i += 4) {
+            out[i] = Math.min(255, Math.round(src[i] / quantStep) * quantStep);
+            out[i + 1] = Math.min(255, Math.round(src[i + 1] / quantStep) * quantStep);
+            out[i + 2] = Math.min(255, Math.round(src[i + 2] / quantStep) * quantStep);
+            out[i + 3] = 255;
+          }
+          return out;
+        });
+        return {
+          framesRgba: picked,
+          delaysMs: picked.map(() => 100),
+        };
+      },
+    });
+
+    expect(result.frameCount).toBeLessThanOrEqual(5);
+    expect(result.bytes.length).toBeLessThanOrEqual(SLACK_EMOJI_MAX_BYTES);
+    expect(verifyGifBytes(result.bytes).underSlackLimit).toBe(true);
   });
 });

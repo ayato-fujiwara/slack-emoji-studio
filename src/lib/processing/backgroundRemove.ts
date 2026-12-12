@@ -95,90 +95,167 @@ export function removeBackgroundRgba(
     return dr * dr + dg * dg + db * db;
   };
 
+  const totalPixels = width * height;
+  const removed = new Uint8Array(totalPixels);
+  for (let i = 0; i < totalPixels; i++) {
+    if (rgba[i * 4 + 3] === 0) {
+      removed[i] = 1;
+    }
+  }
+
   if (mode === 'color-key') {
-    for (let i = 0; i < width * height; i++) {
+    for (let i = 0; i < totalPixels; i++) {
+      if (removed[i]) continue;
       const idx = i * 4;
-      if (rgba[idx + 3] === 0) continue;
       if (distSqToTarget(idx, targetRgb) <= maxDistSq) {
         rgba[idx] = 0;
         rgba[idx + 1] = 0;
         rgba[idx + 2] = 0;
         rgba[idx + 3] = 0;
+        removed[i] = 1;
       }
     }
-    return;
-  }
+  } else {
+    // Flood-fill from all border pixels matching targetRgb (or already transparent)
+    const queue = new Int32Array(totalPixels);
+    let head = 0;
+    let tail = 0;
 
-  // Flood-fill from all border pixels matching targetRgb (or opaque corner seed)
-  const visited = new Uint8Array(width * height);
-  const queue = new Int32Array(width * height);
-  let head = 0;
-  let tail = 0;
+    // Seed transparent pixels on borders too so flood enters contiguous target regions
+    const borderVisited = new Uint8Array(totalPixels);
+    const tryFloodNeighbor = (x: number, y: number) => {
+      if (x < 0 || x >= width || y < 0 || y >= height) return;
+      const pos = y * width + x;
+      if (borderVisited[pos]) return;
+      const idx = pos * 4;
+      if (rgba[idx + 3] === 0 || distSqToTarget(idx, targetRgb) <= maxDistSq) {
+        borderVisited[pos] = 1;
+        removed[pos] = 1;
+        queue[tail++] = pos;
+      }
+    };
 
-  const tryEnqueue = (x: number, y: number) => {
-    if (x < 0 || x >= width || y < 0 || y >= height) return;
-    const pos = y * width + x;
-    if (visited[pos]) return;
-    const idx = pos * 4;
-    if (rgba[idx + 3] === 0 || distSqToTarget(idx, targetRgb) <= maxDistSq) {
-      visited[pos] = 1;
-      queue[tail++] = pos;
+    for (let x = 0; x < width; x++) {
+      tryFloodNeighbor(x, 0);
+      tryFloodNeighbor(x, height - 1);
     }
-  };
+    for (let y = 1; y < height - 1; y++) {
+      tryFloodNeighbor(0, y);
+      tryFloodNeighbor(width - 1, y);
+    }
 
-  for (let x = 0; x < width; x++) {
-    tryEnqueue(x, 0);
-    tryEnqueue(x, height - 1);
-  }
-  for (let y = 1; y < height - 1; y++) {
-    tryEnqueue(0, y);
-    tryEnqueue(width - 1, y);
-  }
+    while (head < tail) {
+      const pos = queue[head++];
+      const idx = pos * 4;
+      rgba[idx] = 0;
+      rgba[idx + 1] = 0;
+      rgba[idx + 2] = 0;
+      rgba[idx + 3] = 0;
 
-  while (head < tail) {
-    const pos = queue[head++];
-    const idx = pos * 4;
-    rgba[idx] = 0;
-    rgba[idx + 1] = 0;
-    rgba[idx + 2] = 0;
-    rgba[idx + 3] = 0;
+      const x = pos % width;
+      const y = (pos - x) / width;
 
-    const x = pos % width;
-    const y = (pos - x) / width;
-
-    if (x > 0) tryEnqueue(x - 1, y);
-    if (x < width - 1) tryEnqueue(x + 1, y);
-    if (y > 0) tryEnqueue(x, y - 1);
-    if (y < height - 1) tryEnqueue(x, y + 1);
+      if (x > 0) tryFloodNeighbor(x - 1, y);
+      if (x < width - 1) tryFloodNeighbor(x + 1, y);
+      if (y > 0) tryFloodNeighbor(x, y - 1);
+      if (y < height - 1) tryFloodNeighbor(x, y + 1);
+    }
   }
 
   if (edgeCleanup) {
-    // Softly fade 1px fringe pixels directly adjacent to removed pixels that still lean toward targetRgb
-    const softDistSq = maxDistSq * 2.2;
-    const toFade: number[] = [];
-    for (let y = 1; y < height - 1; y++) {
-      for (let x = 1; x < width - 1; x++) {
+    // Softly fade 1px fringe pixels adjacent to removed pixels AND decontaminate RGB
+    // so downstream GIF 1-bit alpha binarization does not resurrect background halos.
+    const softDist = Math.max(maxDist * 1.85, maxDist + 42);
+    const softDistSq = softDist * softDist;
+    const isFringe = new Uint8Array(totalPixels);
+    const fringeList: number[] = [];
+
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
         const pos = y * width + x;
-        if (visited[pos]) continue;
+        if (removed[pos]) continue;
         const idx = pos * 4;
         if (rgba[idx + 3] === 0) continue;
-        const hasRemovedNeighbor =
-          visited[pos - 1] ||
-          visited[pos + 1] ||
-          visited[pos - width] ||
-          visited[pos + width];
+
+        let hasRemovedNeighbor = false;
+        for (let dy = -1; dy <= 1 && !hasRemovedNeighbor; dy++) {
+          const ny = y + dy;
+          if (ny < 0 || ny >= height) continue;
+          for (let dx = -1; dx <= 1; dx++) {
+            if (dx === 0 && dy === 0) continue;
+            const nx = x + dx;
+            if (nx < 0 || nx >= width) continue;
+            if (removed[ny * width + nx]) {
+              hasRemovedNeighbor = true;
+              break;
+            }
+          }
+        }
         if (!hasRemovedNeighbor) continue;
-        const d2 = distSqToTarget(idx, targetRgb);
-        if (d2 <= softDistSq) {
-          toFade.push(pos);
+
+        if (distSqToTarget(idx, targetRgb) <= softDistSq) {
+          isFringe[pos] = 1;
+          fringeList.push(pos);
         }
       }
     }
-    for (const pos of toFade) {
+
+    for (const pos of fringeList) {
       const idx = pos * 4;
       const d = Math.sqrt(distSqToTarget(idx, targetRgb));
-      const ratio = Math.min(1, Math.max(0, (d - maxDist * 0.8) / (maxDist * 0.7)));
-      rgba[idx + 3] = Math.round(rgba[idx + 3] * ratio);
+      const ratio = Math.min(
+        1,
+        Math.max(0, (d - maxDist) / Math.max(1, softDist - maxDist)),
+      );
+      const newAlpha = Math.round(rgba[idx + 3] * ratio);
+      if (newAlpha < 8) {
+        rgba[idx] = 0;
+        rgba[idx + 1] = 0;
+        rgba[idx + 2] = 0;
+        rgba[idx + 3] = 0;
+        continue;
+      }
+
+      const x = pos % width;
+      const y = (pos - x) / width;
+      let sumW = 0;
+      let sumR = 0;
+      let sumG = 0;
+      let sumB = 0;
+
+      for (let dy = -2; dy <= 2; dy++) {
+        const ny = y + dy;
+        if (ny < 0 || ny >= height) continue;
+        for (let dx = -2; dx <= 2; dx++) {
+          if (dx === 0 && dy === 0) continue;
+          const nx = x + dx;
+          if (nx < 0 || nx >= width) continue;
+          const nPos = ny * width + nx;
+          if (removed[nPos] || isFringe[nPos]) continue;
+          const nIdx = nPos * 4;
+          if (rgba[nIdx + 3] < 180) continue;
+          const w = 1 / (dx * dx + dy * dy);
+          sumW += w;
+          sumR += rgba[nIdx] * w;
+          sumG += rgba[nIdx + 1] * w;
+          sumB += rgba[nIdx + 2] * w;
+        }
+      }
+
+      if (sumW > 0) {
+        rgba[idx] = Math.max(0, Math.min(255, Math.round(sumR / sumW)));
+        rgba[idx + 1] = Math.max(0, Math.min(255, Math.round(sumG / sumW)));
+        rgba[idx + 2] = Math.max(0, Math.min(255, Math.round(sumB / sumW)));
+      } else {
+        // Analytical un-matting fallback for isolated 1px foreground strokes
+        const estA = Math.max(0.2, ratio);
+        const unmatte = (obs: number, bg: number) =>
+          Math.max(0, Math.min(255, Math.round((obs - (1 - estA) * bg) / estA)));
+        rgba[idx] = unmatte(rgba[idx], targetRgb.r);
+        rgba[idx + 1] = unmatte(rgba[idx + 1], targetRgb.g);
+        rgba[idx + 2] = unmatte(rgba[idx + 2], targetRgb.b);
+      }
+      rgba[idx + 3] = newAlpha;
     }
   }
 }

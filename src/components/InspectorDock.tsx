@@ -25,11 +25,15 @@ import type {
 interface InspectorDockProps {
   media: LoadedMedia;
   settings: EditorSettings;
+  autoEmojiName: string;
+  isCustomEmojiName: boolean;
   gifResult: GifExportResult | null;
   eyedropperActive: boolean;
   maskEditMode: boolean;
   cutoutMask: CutoutMaskData | null;
   aiCutoutStatus: AiCutoutStatus;
+  onChangeEmojiName: (value: string) => void;
+  onResetEmojiName: () => void;
   onOpenCropEditor: () => void;
   onClearCrop: () => void;
   onToggleEyedropper: (active: boolean) => void;
@@ -62,7 +66,7 @@ function PropSlider({
   onChange: (val: number) => void;
 }) {
   return (
-    <div className="grid grid-cols-[84px_1fr_54px] items-center gap-2">
+    <div className="grid grid-cols-[78px_1fr_56px] items-center gap-2">
       <span className="truncate text-[11px] text-[#9CA3AF]">{label}</span>
       <input
         type="range"
@@ -86,9 +90,9 @@ function PropSlider({
               onChange(Math.max(min, Math.min(max, parsed)));
             }
           }}
-          className="w-full bg-transparent text-right focus:outline-none"
+          className="w-full min-w-0 bg-transparent text-right [appearance:textfield] focus:outline-none [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
         />
-        {unit && <span className="ml-0.5 text-[#6B7280]">{unit}</span>}
+        {unit && <span className="ml-0.5 shrink-0 text-[#6B7280]">{unit}</span>}
       </div>
     </div>
   );
@@ -97,11 +101,15 @@ function PropSlider({
 export function InspectorDock({
   media,
   settings,
+  autoEmojiName,
+  isCustomEmojiName,
   gifResult,
   eyedropperActive,
   maskEditMode,
   cutoutMask,
   aiCutoutStatus,
+  onChangeEmojiName,
+  onResetEmojiName,
   onOpenCropEditor,
   onClearCrop,
   onToggleEyedropper,
@@ -119,7 +127,46 @@ export function InspectorDock({
   const meta = getAnimationMeta(settings.animation);
 
   return (
-    <aside className="flex w-full shrink-0 flex-col overflow-y-auto border-t border-[#26292E] bg-[#141619] text-[11px] lg:w-[304px] lg:border-t-0 lg:border-l">
+    <aside className="flex w-full shrink-0 flex-col overflow-y-auto border-t border-[#26292E] bg-[#141619] text-[11px] lg:w-[288px] lg:border-t-0 lg:border-l 2xl:w-[304px]">
+      {/* Mobile-only Emoji Name Editor (TopBar hides shortcode field below sm) */}
+      <section className="space-y-1.5 border-b border-[#26292E] p-3 sm:hidden">
+        <div className="flex items-center justify-between">
+          <span className="text-[10px] font-bold tracking-[0.08em] text-[#9CA3AF] uppercase">
+            絵文字名 (ショートコード)
+          </span>
+          {isCustomEmojiName && (
+            <button
+              type="button"
+              onClick={onResetEmojiName}
+              className="inline-flex items-center gap-1 text-[10px] font-medium text-[#60A5FA]"
+            >
+              <RotateCcw className="h-3 w-3" />
+              自動命名に戻す
+            </button>
+          )}
+        </div>
+        <div
+          className={`flex h-7 items-center rounded-[2px] border bg-[#0D0E10] px-2 font-mono text-[11px] ${
+            isCustomEmojiName ? 'border-[#3B82F6]/70' : 'border-[#2A2E37]'
+          }`}
+        >
+          <span className="text-[#6B7280]">:</span>
+          <input
+            type="text"
+            aria-label="Slack絵文字名 (モバイル)"
+            value={settings.emojiName}
+            placeholder={autoEmojiName}
+            onChange={(e) => onChangeEmojiName(e.target.value)}
+            onBlur={() => {
+              if (!settings.emojiName.trim()) {
+                onResetEmojiName();
+              }
+            }}
+            className="w-full bg-transparent px-1 font-mono text-[11px] font-medium text-[#F3F4F6] placeholder-[#4B5563] focus:outline-none"
+          />
+          <span className="text-[#6B7280]">:</span>
+        </div>
+      </section>
       {/* Section 1: MOTION */}
       {meta.isAnimated && settings.animation !== 'original' && (
         <section className="space-y-2.5 border-b border-[#26292E] p-3">
@@ -435,7 +482,7 @@ export function InspectorDock({
           onChange={(val) => onUpdateSettings({ paddingPx: val })}
         />
 
-        <div className="grid grid-cols-[84px_1fr_1fr] items-center gap-2">
+        <div className="grid grid-cols-[78px_1fr_1fr] items-center gap-2">
           <span className="text-[#9CA3AF]">位置 X / Y</span>
           <div className="flex h-6 items-center rounded-[2px] border border-[#2A2E37] bg-[#0D0E10] px-1.5 font-mono text-[10px] tabular-nums">
             <span className="mr-1 text-[#6B7280]">X</span>
@@ -452,7 +499,7 @@ export function InspectorDock({
                   ),
                 })
               }
-              className="w-full bg-transparent text-right text-[#E5E7EB] focus:outline-none"
+              className="w-full min-w-0 bg-transparent text-right text-[#E5E7EB] [appearance:textfield] focus:outline-none [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
             />
           </div>
           <div className="flex h-6 items-center rounded-[2px] border border-[#2A2E37] bg-[#0D0E10] px-1.5 font-mono text-[10px] tabular-nums">
@@ -470,7 +517,7 @@ export function InspectorDock({
                   ),
                 })
               }
-              className="w-full bg-transparent text-right text-[#E5E7EB] focus:outline-none"
+              className="w-full min-w-0 bg-transparent text-right text-[#E5E7EB] [appearance:textfield] focus:outline-none [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
             />
           </div>
         </div>
@@ -603,7 +650,9 @@ export function InspectorDock({
             }`}
           >
             <Paintbrush className="h-3.5 w-3.5" />
-            {maskEditMode ? 'ブラシ微調整を終了' : 'ブラシで微調整（残す / 消す）'}
+            {maskEditMode
+              ? '切り抜き編集を終了'
+              : '切り抜き編集（自動選択・なげなわ・ブラシ）'}
           </button>
 
           {cutoutMask && (
