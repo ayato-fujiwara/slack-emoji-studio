@@ -1,7 +1,10 @@
 import type { EditorSettings, PngExportResult } from '../../types/emoji';
 import { normalizeSlackShortcode } from '../animations/registry';
 import { renderEmojiFrame } from '../animations/renderer';
-import { countBorderClipPixels } from '../processing/geometry';
+import {
+  countBorderClipPixels,
+  hasVisiblePixels,
+} from '../processing/geometry';
 import type { PreparedSource } from '../processing/preprocess';
 
 export async function exportStaticPng(
@@ -20,9 +23,11 @@ export async function exportStaticPng(
 
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   let borderClipPixels = 0;
+  let hasVisibleContent = !prepared.bbox.isEmpty;
   if (ctx) {
     const imgData = ctx.getImageData(0, 0, 128, 128);
     borderClipPixels = countBorderClipPixels(imgData.data, 128, 128, 8);
+    hasVisibleContent = hasVisiblePixels(imgData.data, 8);
   }
 
   const blob = await new Promise<Blob>((resolve, reject) => {
@@ -43,5 +48,6 @@ export async function exportStaticPng(
     url,
     fileName: `${cleanName}.png`,
     borderClipPixels,
+    hasVisibleContent,
   };
 }

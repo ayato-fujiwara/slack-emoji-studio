@@ -1,4 +1,5 @@
 import type { AnimationId, EditorSettings } from '../../types/emoji';
+import { findFrameIndexAtTimeMs } from '../export/gifDecoder';
 import { applyHueShiftRgba, binarizeAlphaForGif } from '../processing/imageEffects';
 import type { PreparedSource } from '../processing/preprocess';
 import { getAnimationMeta } from './registry';
@@ -297,11 +298,27 @@ export function renderEmojiFrame(
     prepared.frames &&
     prepared.frames.length > 0
   ) {
-    const idx =
-      options.originalFrameIndex !== undefined
-        ? options.originalFrameIndex % prepared.frames.length
-        : Math.floor((((progress01 % 1) + 1) % 1) * prepared.frames.length) %
-          prepared.frames.length;
+    let idx: number;
+    if (options.originalFrameIndex !== undefined) {
+      idx = options.originalFrameIndex % prepared.frames.length;
+    } else if (
+      prepared.frameDelaysMs &&
+      prepared.frameDelaysMs.length === prepared.frames.length
+    ) {
+      const totalMs = prepared.frameDelaysMs.reduce(
+        (acc, d) => acc + Math.max(20, d),
+        0,
+      );
+      const wrappedProgress = ((progress01 % 1) + 1) % 1;
+      idx = findFrameIndexAtTimeMs(
+        prepared.frameDelaysMs,
+        wrappedProgress * totalMs,
+      );
+    } else {
+      idx =
+        Math.floor((((progress01 % 1) + 1) % 1) * prepared.frames.length) %
+        prepared.frames.length;
+    }
     activePrepared = prepared.frames[idx];
   }
 

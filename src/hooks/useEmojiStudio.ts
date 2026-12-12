@@ -8,21 +8,32 @@ import {
 import { exportAnimatedGif } from '../lib/export/gifEncoder';
 import { exportStaticPng } from '../lib/export/pngExporter';
 import { createZipBlob, triggerDownload } from '../lib/export/zipExporter';
-import { loadMediaFile, loadSampleSharkAi } from '../lib/loaders';
+import {
+  loadMediaFile,
+  loadSamplePreset,
+  type SampleId,
+} from '../lib/loaders';
 import { runAiSubjectCutout } from '../lib/processing/aiCutout';
 import {
   detectDominantCornerColor,
   rgbToHex,
 } from '../lib/processing/backgroundRemove';
 import {
+  copyMaskInPlace,
   createCutoutMask,
+  extractSubMaskFromMaster,
   hasOpaqueBackgroundRgba,
   invertCutoutMask,
+  resolveEffectiveCropRect,
   restoreMaskSnapshot,
   snapshotManualLayers,
+  writeSubMaskToMaster,
   type MaskSnapshot,
 } from '../lib/processing/cutoutMask';
-import { isFullImageCrop } from '../lib/processing/crop';
+import {
+  isFullImageCrop,
+  shouldAutoOpenInitialCrop,
+} from '../lib/processing/crop';
 import {
   getRawBaseCanvas,
   getUncroppedBaseCanvas,
@@ -35,6 +46,7 @@ import type {
   CropRect,
   CutoutMaskData,
   EditorSettings,
+  ExportCompleteInfo,
   GifExportResult,
   LoadedMedia,
   PngExportResult,
@@ -60,6 +72,16 @@ const ENCODING_SETTING_KEYS: ReadonlyArray<keyof EditorSettings> = [
   'autoOptimize128KB',
   'supersample',
 ];
+
+function yieldToUiFrame(): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => window.setTimeout(resolve, 0));
+    } else {
+      window.setTimeout(resolve, 0);
+    }
+  });
+}
 
 export function useEmojiStudio() {
   const [media, setMedia] = useState<LoadedMedia | null>(null);
@@ -88,6 +110,7 @@ export function useEmojiStudio() {
     error: null,
   });
 
+  const masterMaskRef = useRef<CutoutMaskData | null>(null);
   const undoStackRef = useRef<MaskSnapshot[]>([]);
   const redoStackRef = useRef<MaskSnapshot[]>([]);
   const [historyCounts, setHistoryCounts] = useState({ undo: 0, redo: 0 });
@@ -95,13 +118,33 @@ export function useEmojiStudio() {
   const [gifResult, setGifResult] = useState<GifExportResult | null>(null);
   const [pngResult, setPngResult] = useState<PngExportResult | null>(null);
   const [isEncoding, setIsEncoding] = useState(false);
+  const [encodeError, setEncodeError] = useState<string | null>(null);
+  const [encodeRetryCount, setEncodeRetryCount] = useState(0);
   const [isExportingZip, setIsExportingZip] = useState(false);
+  const [zipProgress, setZipProgress] = useState<{
+    current: number;
+    total: number;
+  } | null>(null);
+  const [lastExport, setLastExport] = useState<ExportCompleteInfo | null>(null);
+
+  const retryEncoding = useCallback(() => {
+    setEncodeRetryCount((c) => c + 1);
+  }, []);
+
+  const dismissLastExport = useCallback(() => {
+    setLastExport(null);
+  }, []);
+
+  const notifyExportComplete = useCallback((info: ExportCompleteInfo) => {
+    setLastExport(info);
+  }, []);
 
   const prevGifUrlRef = useRef<string | null>(null);
   const prevPngUrlRef = useRef<string | null>(null);
   const activeDisposeRef = useRef<LoadedMedia['dispose']>(undefined);
   const loadRequestIdRef = useRef(0);
   const aiRequestIdRef = useRef(0);
+  const zipLockRef = useRef(false);
 
   // Dispose previous underlying format resources (e.g., PDF.js Worker) only when replaced or unmounted
   useEffect(() => {
@@ -128,6 +171,7 @@ export function useEmojiStudio() {
 
   const resetMaskState = useCallback(() => {
     aiRequestIdRef.current++;
+    masterMaskRef.current = null;
     setCutoutMask(null);
     setMaskRevision((r) => r + 1);
     setMaskEditMode(false);
@@ -138,8 +182,8 @@ export function useEmojiStudio() {
   }, []);
 
   const applyNewMedia = useCallback(
-    (loaded: LoadedMedia, options?: { openInitialCrop?: boolean }) => {
-      const openInitialCrop = options?.openInitialCrop ?? false;
+    (loaded: LoadedMedia, options?: { openInitialCrop?: boolean | 'auto' }) => {
+      const cropOption = options?.openInitialCrop ?? 'auto';
       const nextSettings = createDefaultSettings(loaded.baseName);
       let opaqueDetected = false;
 
@@ -161,12 +205,39 @@ export function useEmojiStudio() {
         }
       }
 
-      if (loaded.format === 'gif' && loaded.frames && loaded.frames.length > 1) {
+      const isAnimatedMultiFrame = Boolean(
+        loaded.format === 'gif' && loaded.frames && loaded.frames.length > 1,
+      );
+      if (isAnimatedMultiFrame) {
         nextSettings.animation = 'original';
       }
+      const openInitialCrop =
+        cropOption === 'auto'
+          ? shouldAutoOpenInitialCrop(
+              loaded.width,
+              loaded.height,
+              opaqueDetected,
+              isAnimatedMultiFrame,
+            )
+          : cropOption;
+
       nextSettings.emojiName = suggestEmojiName(loaded.baseName, nextSettings, loaded);
 
+      if (prevGifUrlRef.current) {
+        URL.revokeObjectURL(prevGifUrlRef.current);
+        prevGifUrlRef.current = null;
+      }
+      if (prevPngUrlRef.current) {
+        URL.revokeObjectURL(prevPngUrlRef.current);
+        prevPngUrlRef.current = null;
+      }
+      setGifResult(null);
+      setPngResult(null);
+      setEncodeError(null);
+      setIsEncoding(!openInitialCrop);
+
       resetMaskState();
+      setLastExport(null);
       setIsCustomEmojiName(false);
       setHasCustomDuration(false);
       setSourceView('live');
@@ -185,7 +256,6 @@ export function useEmojiStudio() {
   const handleLoadFile = useCallback(
     async (file: File) => {
       const reqId = ++loadRequestIdRef.current;
-      aiRequestIdRef.current++;
       setLoadingFile(true);
       setLoadError(null);
       try {
@@ -194,7 +264,7 @@ export function useEmojiStudio() {
           loaded.dispose?.();
           return;
         }
-        applyNewMedia(loaded, { openInitialCrop: true });
+        applyNewMedia(loaded);
       } catch (err) {
         if (reqId === loadRequestIdRef.current) {
           setLoadError(
@@ -210,30 +280,34 @@ export function useEmojiStudio() {
     [applyNewMedia],
   );
 
-  const handleLoadDemo = useCallback(async () => {
-    const reqId = ++loadRequestIdRef.current;
-    aiRequestIdRef.current++;
-    setLoadingFile(true);
-    setLoadError(null);
-    try {
-      const demo = await loadSampleSharkAi();
-      if (reqId !== loadRequestIdRef.current) {
-        demo.dispose?.();
-        return;
+  const handleLoadDemo = useCallback(
+    async (sampleId: SampleId = 'shark-vector') => {
+      const reqId = ++loadRequestIdRef.current;
+      setLoadingFile(true);
+      setLoadError(null);
+      try {
+        const demo = await loadSamplePreset(sampleId);
+        if (reqId !== loadRequestIdRef.current) {
+          demo.dispose?.();
+          return;
+        }
+        applyNewMedia(demo);
+      } catch (err) {
+        if (reqId === loadRequestIdRef.current) {
+          setLoadError(
+            err instanceof Error
+              ? err.message
+              : 'サンプルの読み込みに失敗しました。',
+          );
+        }
+      } finally {
+        if (reqId === loadRequestIdRef.current) {
+          setLoadingFile(false);
+        }
       }
-      applyNewMedia(demo, { openInitialCrop: false });
-    } catch (err) {
-      if (reqId === loadRequestIdRef.current) {
-        setLoadError(
-          err instanceof Error ? err.message : 'サンプルの読み込みに失敗しました。',
-        );
-      }
-    } finally {
-      if (reqId === loadRequestIdRef.current) {
-        setLoadingFile(false);
-      }
-    }
-  }, [applyNewMedia]);
+    },
+    [applyNewMedia],
+  );
 
   const dismissLoadError = useCallback(() => {
     setLoadError(null);
@@ -366,7 +440,6 @@ export function useEmojiStudio() {
     async (pageIndex: number) => {
       if (!media || !media.renderPage) return;
       const reqId = ++loadRequestIdRef.current;
-      aiRequestIdRef.current++;
       setLoadingFile(true);
       setLoadError(null);
       try {
@@ -430,6 +503,34 @@ export function useEmojiStudio() {
     setHasOpaqueBg(hasOpaqueBackgroundRgba(data, rawBaseCanvas.width, rawBaseCanvas.height));
   }, [rawBaseCanvas]);
 
+  const ensureMasterMask = useCallback((): CutoutMaskData | null => {
+    if (!uncroppedBaseCanvas) return null;
+    const w = uncroppedBaseCanvas.width;
+    const h = uncroppedBaseCanvas.height;
+    if (
+      !masterMaskRef.current ||
+      masterMaskRef.current.width !== w ||
+      masterMaskRef.current.height !== h
+    ) {
+      masterMaskRef.current = createCutoutMask(w, h, null);
+    }
+    return masterMaskRef.current;
+  }, [uncroppedBaseCanvas]);
+
+  const syncActiveMaskToMaster = useCallback(
+    (
+      activeMask: CutoutMaskData | null = cutoutMask,
+      cropRect: CropRect | null = settings.cropRect,
+    ): CutoutMaskData | null => {
+      const master = ensureMasterMask();
+      if (!master || !activeMask) return master;
+      const rect = resolveEffectiveCropRect(cropRect, master.width, master.height);
+      writeSubMaskToMaster(master, activeMask, rect);
+      return master;
+    },
+    [cutoutMask, settings.cropRect, ensureMasterMask],
+  );
+
   const openCropEditor = useCallback(() => {
     if (!media) return;
     setMaskEditMode(false);
@@ -462,8 +563,23 @@ export function useEmojiStudio() {
             prev.width !== normalized.width ||
             prev.height !== normalized.height));
 
-      if (changed && cutoutMask) {
-        resetMaskState();
+      if (changed) {
+        if (aiCutoutStatus.running) {
+          aiRequestIdRef.current++;
+          setAiCutoutStatus({ running: false, label: '', pct: 0, error: null });
+        }
+        if (cutoutMask) {
+          const master = syncActiveMaskToMaster(cutoutMask, prev);
+          if (master) {
+            const nextCrop = resolveEffectiveCropRect(
+              normalized,
+              master.width,
+              master.height,
+            );
+            setCutoutMask(extractSubMaskFromMaster(master, nextCrop));
+            setMaskRevision((r) => r + 1);
+          }
+        }
       }
 
       let detectedBgHex: string | undefined;
@@ -491,7 +607,6 @@ export function useEmojiStudio() {
         ...s,
         cropRect: normalized,
         ...(detectedBgHex ? { bgColorHex: detectedBgHex } : {}),
-        ...(changed && cutoutMask ? { cutoutEnabled: false } : {}),
       }));
       setCropEditMode(false);
       setIsInitialCrop(false);
@@ -500,8 +615,9 @@ export function useEmojiStudio() {
       uncroppedBaseCanvas,
       settings.cropRect,
       settings.bgRemoveMode,
+      aiCutoutStatus.running,
       cutoutMask,
-      resetMaskState,
+      syncActiveMaskToMaster,
     ],
   );
 
@@ -515,18 +631,38 @@ export function useEmojiStudio() {
 
   const clearCrop = useCallback(() => {
     if (!settings.cropRect) return;
-    if (cutoutMask) {
-      resetMaskState();
+    if (aiCutoutStatus.running) {
+      aiRequestIdRef.current++;
+      setAiCutoutStatus({ running: false, label: '', pct: 0, error: null });
+    }
+    if (cutoutMask && uncroppedBaseCanvas) {
+      const master = syncActiveMaskToMaster(cutoutMask, settings.cropRect);
+      if (master) {
+        const fullRect = resolveEffectiveCropRect(
+          null,
+          master.width,
+          master.height,
+        );
+        setCutoutMask(extractSubMaskFromMaster(master, fullRect));
+        setMaskRevision((r) => r + 1);
+      }
     }
     setSettings((s) => ({
       ...s,
       cropRect: null,
-      ...(cutoutMask ? { cutoutEnabled: false } : {}),
     }));
-  }, [settings.cropRect, cutoutMask, resetMaskState]);
+  }, [
+    settings.cropRect,
+    aiCutoutStatus.running,
+    cutoutMask,
+    uncroppedBaseCanvas,
+    syncActiveMaskToMaster,
+  ]);
 
   const runAutoCutout = useCallback(async () => {
     if (!rawBaseCanvas || aiCutoutStatus.running) return;
+    const targetCanvas = rawBaseCanvas;
+    const targetCropRect = settings.cropRect;
     const aiReqId = ++aiRequestIdRef.current;
     setAiCutoutStatus({
       running: true,
@@ -537,7 +673,7 @@ export function useEmojiStudio() {
     setEyedropperActive(false);
 
     try {
-      const aiAlpha = await runAiSubjectCutout(rawBaseCanvas, {
+      const aiAlpha = await runAiSubjectCutout(targetCanvas, {
         model: settings.cutoutModel,
         onProgress: ({ label, pct }) => {
           if (aiReqId !== aiRequestIdRef.current) return;
@@ -546,15 +682,40 @@ export function useEmojiStudio() {
       });
       if (aiReqId !== aiRequestIdRef.current) return;
 
-      const nextMask = createCutoutMask(
-        rawBaseCanvas.width,
-        rawBaseCanvas.height,
-        aiAlpha,
-      );
-      undoStackRef.current = [];
-      redoStackRef.current = [];
-      syncHistoryCounts();
+      let nextMask: CutoutMaskData;
+      if (
+        cutoutMask &&
+        cutoutMask.width === targetCanvas.width &&
+        cutoutMask.height === targetCanvas.height
+      ) {
+        const master = syncActiveMaskToMaster(cutoutMask, targetCropRect);
+        if (master) {
+          undoStackRef.current.push(snapshotManualLayers(master, true));
+          if (undoStackRef.current.length > MAX_UNDO_STEPS) {
+            undoStackRef.current.shift();
+          }
+          redoStackRef.current = [];
+          syncHistoryCounts();
+        }
+        nextMask = {
+          width: targetCanvas.width,
+          height: targetCanvas.height,
+          aiAlpha: new Uint8Array(aiAlpha),
+          manualKeep: new Uint8Array(cutoutMask.manualKeep),
+          manualErase: new Uint8Array(cutoutMask.manualErase),
+        };
+      } else {
+        nextMask = createCutoutMask(
+          targetCanvas.width,
+          targetCanvas.height,
+          aiAlpha,
+        );
+        undoStackRef.current = [];
+        redoStackRef.current = [];
+        syncHistoryCounts();
+      }
 
+      syncActiveMaskToMaster(nextMask, targetCropRect);
       setCutoutMask(nextMask);
       setMaskRevision((r) => r + 1);
       setSettings((prev) => ({
@@ -575,7 +736,15 @@ export function useEmojiStudio() {
             : 'AI切り抜きに失敗しました。通信環境をご確認のうえ再試行してください。',
       });
     }
-  }, [rawBaseCanvas, aiCutoutStatus.running, settings.cutoutModel, syncHistoryCounts]);
+  }, [
+    rawBaseCanvas,
+    settings.cropRect,
+    aiCutoutStatus.running,
+    settings.cutoutModel,
+    cutoutMask,
+    syncActiveMaskToMaster,
+    syncHistoryCounts,
+  ]);
 
   const openMaskBrushEditor = useCallback(() => {
     if (!rawBaseCanvas) return;
@@ -588,6 +757,7 @@ export function useEmojiStudio() {
       undoStackRef.current = [];
       redoStackRef.current = [];
       syncHistoryCounts();
+      syncActiveMaskToMaster(manualMask, settings.cropRect);
       setCutoutMask(manualMask);
       setMaskRevision((r) => r + 1);
     }
@@ -600,59 +770,110 @@ export function useEmojiStudio() {
     setIsInitialCrop(false);
     setActiveTab('editor');
     setMaskEditMode(true);
-  }, [rawBaseCanvas, cutoutMask, syncHistoryCounts]);
+  }, [
+    rawBaseCanvas,
+    cutoutMask,
+    settings.cropRect,
+    syncActiveMaskToMaster,
+    syncHistoryCounts,
+  ]);
 
   const pushMaskUndoSnapshot = useCallback(
     (cloneAiAlpha = false) => {
       if (!cutoutMask) return;
-      undoStackRef.current.push(snapshotManualLayers(cutoutMask, cloneAiAlpha));
+      const master = syncActiveMaskToMaster(cutoutMask, settings.cropRect);
+      if (!master) return;
+      undoStackRef.current.push(snapshotManualLayers(master, cloneAiAlpha));
       if (undoStackRef.current.length > MAX_UNDO_STEPS) {
         undoStackRef.current.shift();
       }
       redoStackRef.current = [];
       syncHistoryCounts();
     },
-    [cutoutMask, syncHistoryCounts],
+    [cutoutMask, settings.cropRect, syncActiveMaskToMaster, syncHistoryCounts],
   );
 
   const notifyMaskMutated = useCallback(() => {
+    if (cutoutMask) {
+      syncActiveMaskToMaster(cutoutMask, settings.cropRect);
+    }
     setMaskRevision((r) => r + 1);
-  }, []);
+  }, [cutoutMask, settings.cropRect, syncActiveMaskToMaster]);
 
   const undoMask = useCallback(() => {
     if (!cutoutMask || undoStackRef.current.length === 0) return;
+    const master = syncActiveMaskToMaster(cutoutMask, settings.cropRect);
+    if (!master) return;
     const prev = undoStackRef.current.pop()!;
-    const cloneAi = prev.aiAlpha !== cutoutMask.aiAlpha;
-    redoStackRef.current.push(snapshotManualLayers(cutoutMask, cloneAi));
-    restoreMaskSnapshot(cutoutMask, prev);
+    const cloneAi = prev.aiAlpha !== master.aiAlpha;
+    redoStackRef.current.push(snapshotManualLayers(master, cloneAi));
+    restoreMaskSnapshot(master, prev);
+    const activeRect = resolveEffectiveCropRect(
+      settings.cropRect,
+      master.width,
+      master.height,
+    );
+    const nextSub = extractSubMaskFromMaster(master, activeRect);
+    if (
+      cutoutMask.width === nextSub.width &&
+      cutoutMask.height === nextSub.height
+    ) {
+      copyMaskInPlace(cutoutMask, nextSub);
+    } else {
+      setCutoutMask(nextSub);
+    }
     syncHistoryCounts();
     setMaskRevision((r) => r + 1);
-  }, [cutoutMask, syncHistoryCounts]);
+  }, [cutoutMask, settings.cropRect, syncActiveMaskToMaster, syncHistoryCounts]);
 
   const redoMask = useCallback(() => {
     if (!cutoutMask || redoStackRef.current.length === 0) return;
+    const master = syncActiveMaskToMaster(cutoutMask, settings.cropRect);
+    if (!master) return;
     const next = redoStackRef.current.pop()!;
-    const cloneAi = next.aiAlpha !== cutoutMask.aiAlpha;
-    undoStackRef.current.push(snapshotManualLayers(cutoutMask, cloneAi));
-    restoreMaskSnapshot(cutoutMask, next);
+    const cloneAi = next.aiAlpha !== master.aiAlpha;
+    undoStackRef.current.push(snapshotManualLayers(master, cloneAi));
+    restoreMaskSnapshot(master, next);
+    const activeRect = resolveEffectiveCropRect(
+      settings.cropRect,
+      master.width,
+      master.height,
+    );
+    const nextSub = extractSubMaskFromMaster(master, activeRect);
+    if (
+      cutoutMask.width === nextSub.width &&
+      cutoutMask.height === nextSub.height
+    ) {
+      copyMaskInPlace(cutoutMask, nextSub);
+    } else {
+      setCutoutMask(nextSub);
+    }
     syncHistoryCounts();
     setMaskRevision((r) => r + 1);
-  }, [cutoutMask, syncHistoryCounts]);
+  }, [cutoutMask, settings.cropRect, syncActiveMaskToMaster, syncHistoryCounts]);
 
   const invertMask = useCallback(() => {
     if (!cutoutMask) return;
     pushMaskUndoSnapshot(true);
     invertCutoutMask(cutoutMask, settings.cutoutThreshold);
+    syncActiveMaskToMaster(cutoutMask, settings.cropRect);
     setMaskRevision((r) => r + 1);
-  }, [cutoutMask, pushMaskUndoSnapshot, settings.cutoutThreshold]);
+  }, [
+    cutoutMask,
+    pushMaskUndoSnapshot,
+    settings.cutoutThreshold,
+    settings.cropRect,
+    syncActiveMaskToMaster,
+  ]);
 
   const resetManualBrush = useCallback(() => {
     if (!cutoutMask) return;
     pushMaskUndoSnapshot();
     cutoutMask.manualKeep.fill(0);
     cutoutMask.manualErase.fill(0);
+    syncActiveMaskToMaster(cutoutMask, settings.cropRect);
     setMaskRevision((r) => r + 1);
-  }, [cutoutMask, pushMaskUndoSnapshot]);
+  }, [cutoutMask, pushMaskUndoSnapshot, settings.cropRect, syncActiveMaskToMaster]);
 
   const clearCutoutMask = useCallback(() => {
     resetMaskState();
@@ -747,11 +968,14 @@ export function useEmojiStudio() {
     if (!prepared) {
       setGifResult(null);
       setPngResult(null);
+      setEncodeError(null);
+      setIsEncoding(false);
       return;
     }
 
     let cancelled = false;
     setIsEncoding(true);
+    setEncodeError(null);
 
     const timer = window.setTimeout(async () => {
       try {
@@ -789,6 +1013,23 @@ export function useEmojiStudio() {
         }
       } catch (err) {
         console.error('Encoding failed:', err);
+        if (!cancelled) {
+          if (prevGifUrlRef.current) {
+            URL.revokeObjectURL(prevGifUrlRef.current);
+            prevGifUrlRef.current = null;
+          }
+          if (prevPngUrlRef.current) {
+            URL.revokeObjectURL(prevPngUrlRef.current);
+            prevPngUrlRef.current = null;
+          }
+          setGifResult(null);
+          setPngResult(null);
+          setEncodeError(
+            err instanceof Error
+              ? err.message
+              : '出力データの生成に失敗しました。',
+          );
+        }
       } finally {
         if (!cancelled) setIsEncoding(false);
       }
@@ -800,6 +1041,7 @@ export function useEmojiStudio() {
     };
   }, [
     prepared,
+    encodeRetryCount,
     settings.animation,
     settings.durationSec,
     settings.direction,
@@ -830,31 +1072,101 @@ export function useEmojiStudio() {
   }, []);
 
   const downloadPrimary = useCallback(() => {
+    if (cropEditMode || isEncoding || loadingFile || prepared?.bbox.isEmpty) {
+      return;
+    }
     const activeShortcode = normalizeSlackShortcode(
       settings.emojiName || autoEmojiName,
     );
     if (settings.animation === 'static') {
-      if (pngResult) triggerDownload(pngResult.url, `${activeShortcode}.png`);
-    } else if (gifResult) {
-      triggerDownload(gifResult.url, `${activeShortcode}.gif`);
+      if (pngResult && pngResult.hasVisibleContent) {
+        const fileName = `${activeShortcode}.png`;
+        triggerDownload(pngResult.url, fileName);
+        notifyExportComplete({
+          kind: 'png',
+          fileName,
+          shortcode: activeShortcode,
+        });
+      }
+    } else if (gifResult && gifResult.hasVisibleContent) {
+      const fileName = `${activeShortcode}.gif`;
+      triggerDownload(gifResult.url, fileName);
+      notifyExportComplete({
+        kind: 'gif',
+        fileName,
+        shortcode: activeShortcode,
+      });
     }
-  }, [settings.animation, settings.emojiName, autoEmojiName, pngResult, gifResult]);
+  }, [
+    cropEditMode,
+    isEncoding,
+    loadingFile,
+    prepared,
+    settings.animation,
+    settings.emojiName,
+    autoEmojiName,
+    pngResult,
+    gifResult,
+    notifyExportComplete,
+  ]);
 
   const downloadStaticPng = useCallback(() => {
-    if (pngResult) triggerDownload(pngResult.url, `${staticShortcode}.png`);
-  }, [pngResult, staticShortcode]);
+    if (cropEditMode || isEncoding || loadingFile || prepared?.bbox.isEmpty) {
+      return;
+    }
+    if (pngResult && pngResult.hasVisibleContent) {
+      const fileName = `${staticShortcode}.png`;
+      triggerDownload(pngResult.url, fileName);
+      notifyExportComplete({
+        kind: 'png',
+        fileName,
+        shortcode: staticShortcode,
+      });
+    }
+  }, [
+    cropEditMode,
+    isEncoding,
+    loadingFile,
+    prepared,
+    pngResult,
+    staticShortcode,
+    notifyExportComplete,
+  ]);
 
   const downloadStarterZip = useCallback(async () => {
-    if (!prepared) return;
+    if (
+      !prepared ||
+      prepared.bbox.isEmpty ||
+      zipLockRef.current ||
+      cropEditMode ||
+      isEncoding ||
+      loadingFile
+    ) {
+      return;
+    }
+    zipLockRef.current = true;
     setIsExportingZip(true);
+    setEncodeError(null);
+    const totalItems = 7;
+    setZipProgress({ current: 0, total: totalItems });
+
     try {
       const base = media?.baseName || 'custom_emoji';
+      await yieldToUiFrame();
       const packStaticName = suggestEmojiName(
         base,
         { ...settings, animation: 'static' },
         media,
       );
       const png = await exportStaticPng(prepared, settings, packStaticName);
+      URL.revokeObjectURL(png.url);
+      if (!png.hasVisibleContent) {
+        setEncodeError('可視ピクセルが空のためZIPを書き出せませんでした。');
+        return;
+      }
+      const entries = [{ fileName: png.fileName, bytes: png.bytes }];
+      setZipProgress({ current: 1, total: totalItems });
+
       const packAnims: { id: AnimationId; dur: number }[] = [
         { id: 'spin', dur: settings.durationSec },
         { id: 'float', dur: 1.8 },
@@ -864,10 +1176,9 @@ export function useEmojiStudio() {
         { id: 'party', dur: 0.6 },
       ];
 
-      const entries = [{ fileName: png.fileName, bytes: png.bytes }];
-      URL.revokeObjectURL(png.url);
-
-      for (const item of packAnims) {
+      for (let i = 0; i < packAnims.length; i++) {
+        await yieldToUiFrame();
+        const item = packAnims[i];
         const itemSettings: EditorSettings = {
           ...settings,
           animation: item.id,
@@ -876,15 +1187,43 @@ export function useEmojiStudio() {
         itemSettings.emojiName = suggestEmojiName(base, itemSettings, media);
         const res = exportAnimatedGif(prepared, itemSettings);
         URL.revokeObjectURL(res.url);
+        if (!res.hasVisibleContent) {
+          setEncodeError('可視ピクセルが空のためZIPを書き出せませんでした。');
+          return;
+        }
         entries.push({ fileName: res.fileName, bytes: res.bytes });
+        setZipProgress({ current: i + 2, total: totalItems });
       }
 
+      const zipFileName = `${base}_slack_emoji_pack.zip`;
       const zipBlob = createZipBlob(entries);
-      triggerDownload(zipBlob, `${base}_slack_emoji_pack.zip`);
+      triggerDownload(zipBlob, zipFileName);
+      notifyExportComplete({
+        kind: 'zip',
+        fileName: zipFileName,
+        shortcode: normalizeSlackShortcode(settings.emojiName || autoEmojiName),
+      });
+    } catch (err) {
+      setEncodeError(
+        err instanceof Error
+          ? err.message
+          : 'ZIPパックの書き出しに失敗しました。',
+      );
     } finally {
+      zipLockRef.current = false;
       setIsExportingZip(false);
+      setZipProgress(null);
     }
-  }, [prepared, media, settings]);
+  }, [
+    prepared,
+    cropEditMode,
+    isEncoding,
+    loadingFile,
+    media,
+    settings,
+    autoEmojiName,
+    notifyExportComplete,
+  ]);
 
   return {
     media,
@@ -936,7 +1275,10 @@ export function useEmojiStudio() {
     gifResult,
     pngResult,
     isEncoding,
+    encodeError,
+    retryEncoding,
     isExportingZip,
+    zipProgress,
     handleLoadFile,
     handleLoadDemo,
     updateSettings,
@@ -947,5 +1289,8 @@ export function useEmojiStudio() {
     downloadPrimary,
     downloadStaticPng,
     downloadStarterZip,
+    lastExport,
+    dismissLastExport,
+    notifyExportComplete,
   };
 }

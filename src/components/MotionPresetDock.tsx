@@ -99,7 +99,10 @@ export function MotionPresetDock({
         : 'bg-[#1A1D21]';
 
   return (
-    <aside className="flex w-full shrink-0 flex-col border-b border-[#26292E] bg-[#141619] lg:w-[268px] xl:w-[272px] lg:border-r lg:border-b-0">
+    <aside
+      data-tour="motion-dock"
+      className="flex w-full shrink-0 flex-col border-b border-[#26292E] bg-[#141619] lg:w-[268px] xl:w-[272px] lg:border-r lg:border-b-0"
+    >
       <div className="flex h-8 shrink-0 items-center justify-between border-b border-[#26292E] px-2.5">
         <span className="text-[10px] font-bold tracking-[0.08em] text-[#9CA3AF] uppercase">
           モーション一覧

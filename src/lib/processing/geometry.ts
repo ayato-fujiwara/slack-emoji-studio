@@ -186,3 +186,16 @@ export function countBorderClipPixels(
   }
   return hits;
 }
+
+/**
+ * Returns true if at least one pixel in the RGBA buffer meets the alpha threshold.
+ */
+export function hasVisiblePixels(
+  rgba: Uint8ClampedArray | Uint8Array,
+  alphaThreshold = 1,
+): boolean {
+  for (let i = 3; i < rgba.length; i += 4) {
+    if (rgba[i] >= alphaThreshold) return true;
+  }
+  return false;
+}

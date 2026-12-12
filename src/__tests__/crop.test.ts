@@ -2,11 +2,13 @@ import { describe, expect, it } from 'vitest';
 import {
   clampCropRect,
   createFullCropRect,
+  createSuggestedInitialCropRect,
   fitSquareCropRect,
   isFullImageCrop,
   marqueeCropRect,
   moveCropRect,
   resizeCropRect,
+  shouldAutoOpenInitialCrop,
 } from '../lib/processing/crop';
 
 describe('source crop geometry engine', () => {
@@ -89,5 +91,40 @@ describe('source crop geometry engine', () => {
     expect(revSquare.height).toBe(200);
     expect(revSquare.x).toBe(200);
     expect(revSquare.y).toBe(150);
+  });
+
+  it('auto-opens initial crop only for non-square opaque still images', () => {
+    expect(shouldAutoOpenInitialCrop(1024, 576, true)).toBe(true); // 16:9 photo
+    expect(shouldAutoOpenInitialCrop(1200, 900, true)).toBe(true); // 4:3 photo
+    expect(shouldAutoOpenInitialCrop(576, 1024, true)).toBe(true); // 9:16 portrait
+
+    // Transparent assets skip auto-crop regardless of aspect ratio
+    expect(shouldAutoOpenInitialCrop(871, 1024, false)).toBe(false);
+    expect(shouldAutoOpenInitialCrop(1600, 600, false)).toBe(false);
+
+    // Square or near-square opaque images skip auto-crop
+    expect(shouldAutoOpenInitialCrop(512, 512, true)).toBe(false);
+    expect(shouldAutoOpenInitialCrop(500, 580, true)).toBe(false); // 1.16 < 1.25
+
+    // Multi-frame animated GIFs and tiny sprites skip auto-crop
+    expect(shouldAutoOpenInitialCrop(1024, 576, true, true)).toBe(false);
+    expect(shouldAutoOpenInitialCrop(24, 48, true)).toBe(false);
+  });
+
+  it('creates an inset centered 1:1 initial crop rectangle with visible outer margins', () => {
+    const suggested = createSuggestedInitialCropRect(1024, 576);
+    expect(suggested.width).toBe(suggested.height);
+    expect(suggested.width).toBe(507);
+    expect(suggested.x).toBeGreaterThan(0);
+    expect(suggested.y).toBeGreaterThan(0);
+    expect(suggested.x + suggested.width).toBeLessThan(1024);
+    expect(suggested.y + suggested.height).toBeLessThan(576);
+    expect(isFullImageCrop(suggested, 1024, 576)).toBe(false);
+
+    const tiny = createSuggestedInitialCropRect(10, 12);
+    expect(tiny.width).toBe(tiny.height);
+    expect(tiny.width).toBeLessThanOrEqual(10);
+    expect(tiny.x).toBeGreaterThanOrEqual(0);
+    expect(tiny.y).toBeGreaterThanOrEqual(0);
   });
 });

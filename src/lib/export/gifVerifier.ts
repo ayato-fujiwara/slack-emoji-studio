@@ -2,6 +2,7 @@ import type { GifBinaryVerification } from '../../types/emoji';
 
 export const SLACK_EMOJI_MAX_BYTES = 131_072; // 128 KB
 export const SLACK_EMOJI_SAFE_TARGET_BYTES = 128_000;
+export const SLACK_EMOJI_MAX_FRAMES = 50;
 
 /**
  * Inspects raw GIF89a binary bytes directly to verify Slack compatibility:
@@ -21,7 +22,8 @@ export function verifyGifBytes(bytes: Uint8Array): GifBinaryVerification {
       delaysCs: [],
       loopCount: null,
       byteSize: bytes.length,
-      underSlackLimit: bytes.length <= SLACK_EMOJI_MAX_BYTES,
+      underFrameLimit: false,
+      underSlackLimit: false,
     };
   }
 
@@ -120,6 +122,9 @@ export function verifyGifBytes(bytes: Uint8Array): GifBinaryVerification {
     }
   }
 
+  const underFrameLimit =
+    disposals.length > 0 && disposals.length <= SLACK_EMOJI_MAX_FRAMES;
+
   return {
     valid: validHeader && disposals.length > 0,
     width,
@@ -130,6 +135,7 @@ export function verifyGifBytes(bytes: Uint8Array): GifBinaryVerification {
     delaysCs,
     loopCount,
     byteSize: bytes.length,
-    underSlackLimit: bytes.length <= SLACK_EMOJI_MAX_BYTES,
+    underFrameLimit,
+    underSlackLimit: bytes.length <= SLACK_EMOJI_MAX_BYTES && underFrameLimit,
   };
 }

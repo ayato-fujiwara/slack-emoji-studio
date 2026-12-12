@@ -43,17 +43,31 @@ export async function loadAiOrPdf(
   format: Extract<SourceFormat, 'ai' | 'pdf'>,
 ): Promise<LoadedMedia> {
   if (!hasPdfHeader(bytes)) {
+    if (format === 'pdf') {
+      throw new Error(
+        '有効なPDFデータが見つかりませんでした。ファイルが破損している可能性があるため、元データの再書き出しまたは別形式（.png / .svg）での読み込みをお試しください。',
+      );
+    }
     throw new Error(
       'この .ai ファイルにはPDF互換データが含まれていません。Illustratorで「PDF互換ファイルを作成」をオンにして再保存するか、.svg / .png 形式で書き出してください。',
     );
   }
 
   const pdfjsLib = await getPdfJs();
-  const loadingTask = pdfjsLib.getDocument({
-    data: bytes.slice(),
-    isEvalSupported: false,
-  });
-  const pdf = await loadingTask.promise;
+  let pdf: Awaited<ReturnType<typeof pdfjsLib.getDocument>['promise']>;
+  try {
+    const loadingTask = pdfjsLib.getDocument({
+      data: bytes.slice(),
+      isEvalSupported: false,
+    });
+    pdf = await loadingTask.promise;
+  } catch {
+    throw new Error(
+      format === 'pdf'
+        ? 'PDFファイルの解析に失敗しました。ファイルが破損しているかパスワード保護されている可能性があります。'
+        : 'Illustrator (.ai) ファイルの解析に失敗しました。PDF互換データ破損の可能性があります。',
+    );
+  }
 
   const renderPage = async (pageIndex: number): Promise<HTMLCanvasElement> => {
     const pageNumber = Math.min(Math.max(1, pageIndex + 1), pdf.numPages);

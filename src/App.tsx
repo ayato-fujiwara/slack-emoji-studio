@@ -1,16 +1,48 @@
 import { AlertCircle, X } from 'lucide-react';
-import { useEffect, useRef, type ChangeEvent, type DragEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type DragEvent,
+} from 'react';
 import { CanvasViewport } from './components/CanvasViewport';
 import { CropEditorCanvas } from './components/CropEditorCanvas';
+import { ExportToast } from './components/ExportToast';
 import { InspectorDock } from './components/InspectorDock';
 import { MaskEditorCanvas } from './components/MaskEditorCanvas';
 import { MotionPresetDock } from './components/MotionPresetDock';
+import {
+  ONBOARDING_SEEN_KEY,
+  OnboardingTour,
+  type OnboardingPhase,
+} from './components/OnboardingTour';
 import { SpeedMatrixView } from './components/SpeedMatrixView';
 import { TopBar } from './components/TopBar';
 import { useEmojiStudio } from './hooks/useEmojiStudio';
+import type { SampleId } from './lib/loaders';
+
+function markOnboardingSeen() {
+  try {
+    localStorage.setItem(ONBOARDING_SEEN_KEY, '1');
+  } catch {
+    /* ignore storage errors */
+  }
+}
 
 export function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [tourPhase, setTourPhase] = useState<OnboardingPhase>(() => {
+    try {
+      return localStorage.getItem(ONBOARDING_SEEN_KEY) === '1'
+        ? 'closed'
+        : 'welcome';
+    } catch {
+      return 'welcome';
+    }
+  });
+  const [tourStep, setTourStep] = useState(0);
   const {
     media,
     uncroppedBaseCanvas,
@@ -60,7 +92,10 @@ export function App() {
     gifResult,
     pngResult,
     isEncoding,
+    encodeError,
+    retryEncoding,
     isExportingZip,
+    zipProgress,
     handleLoadFile,
     handleLoadDemo,
     updateSettings,
@@ -71,7 +106,54 @@ export function App() {
     downloadPrimary,
     downloadStaticPng,
     downloadStarterZip,
+    lastExport,
+    dismissLastExport,
+    notifyExportComplete,
   } = useEmojiStudio();
+
+  const loadUserFile = useCallback(
+    (file: File) => {
+      if (tourPhase !== 'closed') {
+        markOnboardingSeen();
+        setTourPhase('closed');
+      }
+      return handleLoadFile(file);
+    },
+    [handleLoadFile, tourPhase],
+  );
+
+  const loadSample = useCallback(
+    (sampleId?: SampleId) => {
+      if (tourPhase !== 'closed') {
+        markOnboardingSeen();
+        setTourPhase('closed');
+      }
+      return handleLoadDemo(sampleId);
+    },
+    [handleLoadDemo, tourPhase],
+  );
+
+  // Transition pending sample tour into spotlight once sample media is ready
+  useEffect(() => {
+    if (tourPhase !== 'pending-sample') return;
+    if (loadError) {
+      setTourPhase('closed');
+      return;
+    }
+    if (media && prepared && !cropEditMode && !maskEditMode) {
+      setActiveTab('editor');
+      setTourStep(0);
+      setTourPhase('spotlight');
+    }
+  }, [
+    tourPhase,
+    media,
+    prepared,
+    cropEditMode,
+    maskEditMode,
+    loadError,
+    setActiveTab,
+  ]);
 
   // Global clipboard paste support (Ctrl+V / Cmd+V)
   useEffect(() => {
@@ -83,7 +165,7 @@ export function App() {
           const file = item.getAsFile();
           if (file) {
             e.preventDefault();
-            handleLoadFile(file);
+            loadUserFile(file);
             return;
           }
         }
@@ -91,7 +173,7 @@ export function App() {
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  }, [handleLoadFile]);
+  }, [loadUserFile]);
 
   const openFilePicker = () => {
     fileInputRef.current?.click();
@@ -99,7 +181,7 @@ export function App() {
 
   const handleFileInput = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) handleLoadFile(file);
+    if (file) loadUserFile(file);
     e.target.value = '';
   };
 
@@ -107,7 +189,50 @@ export function App() {
     if (!media) return;
     e.preventDefault();
     const file = e.dataTransfer.files?.[0];
-    if (file) handleLoadFile(file);
+    if (file) loadUserFile(file);
+  };
+
+  const handleOpenHelp = () => {
+    if (media) {
+      setMaskEditMode(false);
+      setActiveTab('editor');
+      if (cropEditMode) {
+        skipOrCancelCrop();
+      }
+      if (prepared && !cropEditMode) {
+        setTourStep(0);
+        setTourPhase('spotlight');
+      } else {
+        setTourPhase('pending-sample');
+      }
+    } else {
+      setTourPhase('welcome');
+    }
+  };
+
+  const handleStartSampleTour = () => {
+    markOnboardingSeen();
+    if (media) {
+      setMaskEditMode(false);
+      setActiveTab('editor');
+      if (cropEditMode) {
+        skipOrCancelCrop();
+      }
+      if (prepared && !cropEditMode) {
+        setTourStep(0);
+        setTourPhase('spotlight');
+      } else {
+        setTourPhase('pending-sample');
+      }
+    } else {
+      setTourPhase('pending-sample');
+      handleLoadDemo('shark-vector');
+    }
+  };
+
+  const handleCloseTour = () => {
+    markOnboardingSeen();
+    setTourPhase('closed');
   };
 
   return (
@@ -118,6 +243,10 @@ export function App() {
       }}
       onDrop={handleGlobalDrop}
     >
+      <div
+        className="flex min-h-0 flex-1 flex-col"
+        inert={tourPhase === 'welcome' ? true : undefined}
+      >
       <input
         ref={fileInputRef}
         type="file"
@@ -134,13 +263,17 @@ export function App() {
         isCustomEmojiName={isCustomEmojiName}
         activeTab={activeTab}
         cropEditMode={cropEditMode}
+        isSourceEmpty={Boolean(prepared?.bbox.isEmpty)}
+        encodeError={encodeError}
+        zipProgress={zipProgress}
         onChangeTab={(tab) => {
           if (cropEditMode) skipOrCancelCrop();
           setMaskEditMode(false);
           setActiveTab(tab);
         }}
         onPickNewFile={openFilePicker}
-        onLoadSample={handleLoadDemo}
+        onLoadSample={loadSample}
+        onOpenHelp={handleOpenHelp}
         onChangeEmojiName={setCustomEmojiName}
         onResetEmojiName={resetEmojiNameToAuto}
         gifResult={gifResult}
@@ -151,6 +284,25 @@ export function App() {
         onDownloadPng={downloadStaticPng}
         onDownloadZipPack={downloadStarterZip}
       />
+
+      {encodeError && (
+        <div
+          role="alert"
+          className="flex shrink-0 items-center justify-between gap-3 border-b border-[#7F1D1D] bg-[#2A1215] px-3 py-2 text-xs text-[#FCA5A5]"
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0 text-[#F87171]" />
+            <span className="break-words">{encodeError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={retryEncoding}
+            className="inline-flex h-6 shrink-0 items-center rounded-[2px] border border-[#991B1B] bg-[#451A1F] px-2.5 text-[11px] font-semibold text-white transition hover:bg-[#7F1D1D]"
+          >
+            再試行
+          </button>
+        </div>
+      )}
 
       {loadError && (
         <div
@@ -193,9 +345,9 @@ export function App() {
           onRunAutoCutout={runAutoCutout}
           onOpenMaskBrush={openMaskBrushEditor}
           onUpdateSettings={updateSettings}
-          onFileSelected={handleLoadFile}
+          onFileSelected={loadUserFile}
           onPickNewFile={openFilePicker}
-          onLoadSample={handleLoadDemo}
+          onLoadSample={loadSample}
         />
       ) : cropEditMode && uncroppedBaseCanvas ? (
         <CropEditorCanvas
@@ -258,9 +410,9 @@ export function App() {
             onRunAutoCutout={runAutoCutout}
             onOpenMaskBrush={openMaskBrushEditor}
             onUpdateSettings={updateSettings}
-            onFileSelected={handleLoadFile}
+            onFileSelected={loadUserFile}
             onPickNewFile={openFilePicker}
-            onLoadSample={handleLoadDemo}
+            onLoadSample={loadSample}
           />
 
           <InspectorDock
@@ -307,7 +459,22 @@ export function App() {
             updateSettings({ durationSec: dur });
             setActiveTab('editor');
           }}
+          onExportComplete={notifyExportComplete}
         />
+      )}
+
+      </div>
+
+      <OnboardingTour
+        phase={tourPhase}
+        stepIndex={tourStep}
+        onStepChange={setTourStep}
+        onStartSampleTour={handleStartSampleTour}
+        onClose={handleCloseTour}
+      />
+
+      {lastExport && (
+        <ExportToast exportInfo={lastExport} onClose={dismissLastExport} />
       )}
     </div>
   );

@@ -149,6 +149,7 @@ export interface GifBinaryVerification {
   delaysCs: number[];
   loopCount: number | null;
   byteSize: number;
+  underFrameLimit: boolean;
   underSlackLimit: boolean;
 }
 
@@ -164,6 +165,8 @@ export interface GifExportResult {
   wasOptimized: boolean;
   optimizationNote: string | null;
   borderClipPixels: number;
+  hasVisibleContent: boolean;
+  emptyFrameCount: number;
   verification: GifBinaryVerification;
 }
 
@@ -173,4 +176,11 @@ export interface PngExportResult {
   url: string;
   fileName: string;
   borderClipPixels: number;
+  hasVisibleContent: boolean;
+}
+
+export interface ExportCompleteInfo {
+  kind: 'gif' | 'png' | 'zip';
+  fileName: string;
+  shortcode: string;
 }

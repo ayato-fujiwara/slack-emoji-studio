@@ -8,6 +8,7 @@ import {
   Pipette,
   Play,
   Scissors,
+  X,
 } from 'lucide-react';
 import {
   useEffect,
@@ -20,9 +21,15 @@ import {
 } from 'react';
 import { getAnimationMeta } from '../lib/animations/registry';
 import { renderEmojiFrame } from '../lib/animations/renderer';
+import {
+  decodeGifForPlayback,
+  findFrameIndexAtTimeMs,
+  getFrameStartProgress,
+} from '../lib/export/gifDecoder';
 import { computeFrameSchedule } from '../lib/export/gifEncoder';
-import { SAMPLE_SHARK_THUMB_URL } from '../lib/loaders/sampleLoader';
+import { SAMPLE_PRESETS, type SampleId } from '../lib/loaders/sampleLoader';
 import { rgbToHex } from '../lib/processing/backgroundRemove';
+import { AUTO_CROP_ASPECT_THRESHOLD } from '../lib/processing/crop';
 import { prepareMediaSource, type PreparedSource } from '../lib/processing/preprocess';
 import type { AiCutoutStatus } from '../hooks/useEmojiStudio';
 import type {
@@ -55,7 +62,7 @@ interface CanvasViewportProps {
   onUpdateSettings: (patch: Partial<EditorSettings>) => void;
   onFileSelected: (file: File) => void;
   onPickNewFile: () => void;
-  onLoadSample: () => void;
+  onLoadSample: (id: SampleId) => void;
 }
 
 export function CanvasViewport({
@@ -87,8 +94,12 @@ export function CanvasViewport({
   const [zoomPct, setZoomPct] = useState<100 | 200 | 300>(200);
   const [progress, setProgress] = useState(0);
   const [isDraggingOffset, setIsDraggingOffset] = useState(false);
+  const [wellSize, setWellSize] = useState({ width: 640, height: 480 });
+  const [dismissedHintMedia, setDismissedHintMedia] =
+    useState<LoadedMedia | null>(null);
 
   const artboardWellRef = useRef<HTMLDivElement | null>(null);
+  const scratchDecodedCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const scaleRef = useRef(settings.scale);
   scaleRef.current = settings.scale;
 
@@ -104,8 +115,10 @@ export function CanvasViewport({
   const splitLightRef = useRef<HTMLCanvasElement | null>(null);
   const dark32Ref = useRef<HTMLCanvasElement | null>(null);
   const dark22Ref = useRef<HTMLCanvasElement | null>(null);
+  const dark16Ref = useRef<HTMLCanvasElement | null>(null);
   const light32Ref = useRef<HTMLCanvasElement | null>(null);
   const light22Ref = useRef<HTMLCanvasElement | null>(null);
+  const light16Ref = useRef<HTMLCanvasElement | null>(null);
 
   // Raw un-removed source for accurate eyedropper sampling
   const rawPreparedForEyedropper = useMemo(() => {
@@ -170,55 +183,143 @@ export function CanvasViewport({
     return () => el.removeEventListener('wheel', onWheel);
   }, [media, onUpdateSettings]);
 
+  // Measure stage well so Split mode scales cleanly inside 1024x768 without vertical clipping
+  const hasLoadedEditor = Boolean(media && prepared);
+  useEffect(() => {
+    const el = artboardWellRef.current;
+    if (!el || !hasLoadedEditor) return;
+    const update = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setWellSize({ width: rect.width, height: rect.height });
+      }
+    };
+    update();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(update);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [hasLoadedEditor]);
+
+  const decodedGif = useMemo(() => {
+    if (!gifResult) return null;
+    try {
+      return decodeGifForPlayback(gifResult.bytes);
+    } catch {
+      return null;
+    }
+  }, [gifResult]);
+
+  const isEncodedGifView =
+    sourceView === 'encoded' &&
+    settings.animation !== 'static' &&
+    Boolean(decodedGif && decodedGif.frames.length > 0) &&
+    !eyedropperActive;
+
   const meta = getAnimationMeta(settings.animation);
   const schedule = computeFrameSchedule(
     settings.durationSec,
     settings.frameCountMode,
     settings.manualFrames,
   );
-  const totalFrames =
-    settings.animation === 'original' && prepared?.frames
-      ? prepared.frames.length
-      : schedule.frameCount;
+
+  const activeDelaysMs = useMemo<readonly number[] | null>(() => {
+    if (isEncodedGifView && decodedGif && decodedGif.frames.length > 0) {
+      return decodedGif.frames.map((f) => f.delayMs);
+    }
+    if (
+      settings.animation === 'original' &&
+      prepared?.frames &&
+      prepared.frames.length > 1
+    ) {
+      return prepared.frameDelaysMs ?? prepared.frames.map(() => 50);
+    }
+    return null;
+  }, [isEncodedGifView, decodedGif, settings.animation, prepared]);
+
+  const totalFrames = activeDelaysMs ? activeDelaysMs.length : schedule.frameCount;
+  const activeDurationMs = useMemo(() => {
+    if (activeDelaysMs && activeDelaysMs.length > 0) {
+      return Math.max(
+        20,
+        activeDelaysMs.reduce((acc, d) => acc + Math.max(20, d), 0),
+      );
+    }
+    return Math.max(160, settings.durationSec * 1000);
+  }, [activeDelaysMs, settings.durationSec]);
+
+  const currentFrameIdx = activeDelaysMs
+    ? findFrameIndexAtTimeMs(activeDelaysMs, progress * activeDurationMs)
+    : Math.min(totalFrames - 1, Math.floor(progress * totalFrames));
 
   // Live animation clock
   useEffect(() => {
     if (!prepared || !meta.isAnimated || !isPlaying || eyedropperActive) return;
     let rafId = 0;
-    const start = performance.now() - progress * settings.durationSec * 1000;
+    const start = performance.now() - progress * activeDurationMs;
 
     const tick = (now: number) => {
-      const durMs = Math.max(160, settings.durationSec * 1000);
-      setProgress(((now - start) % durMs) / durMs);
+      setProgress(((now - start) % activeDurationMs) / activeDurationMs);
       rafId = requestAnimationFrame(tick);
     };
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [prepared, meta.isAnimated, isPlaying, settings.durationSec, eyedropperActive]);
+  }, [prepared, meta.isAnimated, isPlaying, activeDurationMs, eyedropperActive]);
 
   useEffect(() => {
     if (!meta.isAnimated) setProgress(0);
   }, [meta.isAnimated]);
 
-  // Paint active frame onto stage & actual-size Slack swatches
+  // Paint active frame (either decoded output GIF or live rendered frame) onto stage & Slack swatches
   useEffect(() => {
     if (!prepared) return;
-    const activeSource =
-      eyedropperActive && rawPreparedForEyedropper
-        ? rawPreparedForEyedropper
-        : prepared;
-    const activeSettings = eyedropperActive
-      ? { ...settings, animation: 'static' as const, bgRemoveMode: 'none' as const }
-      : settings;
 
-    const frameCanvas = renderEmojiFrame(
-      activeSource,
-      activeSettings,
-      eyedropperActive ? 0 : progress,
-      { outputSize: 128, forGif: false },
-    );
+    let frameCanvas: HTMLCanvasElement;
+    if (isEncodedGifView && decodedGif && decodedGif.frames.length > 0) {
+      const fIdx = Math.min(currentFrameIdx, decodedGif.frames.length - 1);
+      const frame = decodedGif.frames[fIdx];
+      let scratch = scratchDecodedCanvasRef.current;
+      if (
+        !scratch ||
+        scratch.width !== decodedGif.width ||
+        scratch.height !== decodedGif.height
+      ) {
+        scratch = document.createElement('canvas');
+        scratch.width = decodedGif.width;
+        scratch.height = decodedGif.height;
+        scratchDecodedCanvasRef.current = scratch;
+      }
+      const sCtx = scratch.getContext('2d');
+      if (sCtx) {
+        sCtx.putImageData(
+          new ImageData(
+            new Uint8ClampedArray(frame.rgba),
+            decodedGif.width,
+            decodedGif.height,
+          ),
+          0,
+          0,
+        );
+      }
+      frameCanvas = scratch;
+    } else {
+      const activeSource =
+        eyedropperActive && rawPreparedForEyedropper
+          ? rawPreparedForEyedropper
+          : prepared;
+      const activeSettings = eyedropperActive
+        ? { ...settings, animation: 'static' as const, bgRemoveMode: 'none' as const }
+        : settings;
+
+      frameCanvas = renderEmojiFrame(
+        activeSource,
+        activeSettings,
+        eyedropperActive ? 0 : progress,
+        { outputSize: 128, forGif: false },
+      );
+    }
 
     const paint = (target: HTMLCanvasElement | null, size: number) => {
       if (!target) return;
@@ -243,8 +344,10 @@ export function CanvasViewport({
 
     paint(dark32Ref.current, 32);
     paint(dark22Ref.current, 22);
+    paint(dark16Ref.current, 16);
     paint(light32Ref.current, 32);
     paint(light22Ref.current, 22);
+    paint(light16Ref.current, 16);
   }, [
     prepared,
     rawPreparedForEyedropper,
@@ -252,6 +355,9 @@ export function CanvasViewport({
     progress,
     previewTheme,
     eyedropperActive,
+    isEncodedGifView,
+    decodedGif,
+    currentFrameIdx,
   ]);
 
   // Empty Workspace Drop Frame
@@ -312,28 +418,41 @@ export function CanvasViewport({
                 <div className="h-px flex-1 bg-[#22252B]" />
               </div>
 
-              <button
-                type="button"
-                onClick={onLoadSample}
-                disabled={loadingFile}
-                className="group flex w-full items-center gap-3 rounded-[2px] border border-[#2D313A] bg-[#171A1F] p-2 text-left transition hover:border-[#3B82F6] hover:bg-[#1C2027] disabled:opacity-40"
-              >
-                <div className="checker-dark flex h-11 w-11 shrink-0 items-center justify-center border border-[#26292E] p-1">
-                  <img
-                    src={SAMPLE_SHARK_THUMB_URL}
-                    alt="サメのぬいぐるみ サンプル"
-                    className="h-full w-full object-contain"
-                  />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="text-xs font-semibold text-[#F3F4F6] group-hover:text-white">
-                    サンプル (サメ.ai) を読み込む
-                  </div>
-                  <div className="mt-0.5 font-mono text-[10px] text-[#9CA3AF]">
-                    Shark_footage_サメのぬいぐるみ.ai · 透過ベクター
-                  </div>
-                </div>
-              </button>
+              <div className="grid w-full grid-cols-1 gap-2 sm:grid-cols-2">
+                {SAMPLE_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => onLoadSample(preset.id)}
+                    disabled={loadingFile}
+                    className="group flex items-center gap-2.5 rounded-[2px] border border-[#2D313A] bg-[#171A1F] p-2 text-left transition hover:border-[#3B82F6] hover:bg-[#1C2027] disabled:opacity-40"
+                  >
+                    <div
+                      className={`h-10 w-10 shrink-0 border border-[#26292E] ${
+                        preset.isTransparent
+                          ? 'checker-dark flex items-center justify-center p-1'
+                          : 'overflow-hidden bg-[#0D0E10]'
+                      }`}
+                    >
+                      <img
+                        src={preset.thumbUrl}
+                        alt={preset.title}
+                        className={`h-full w-full ${
+                          preset.isTransparent ? 'object-contain' : 'object-cover'
+                        }`}
+                      />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-xs font-semibold text-[#F3F4F6] group-hover:text-white">
+                        {preset.title}
+                      </div>
+                      <div className="mt-0.5 truncate font-mono text-[10px] text-[#9CA3AF]">
+                        {preset.subtitle}
+                      </div>
+                    </div>
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
         </div>
@@ -341,14 +460,31 @@ export function CanvasViewport({
     );
   }
 
-  const encodedSrc =
-    settings.animation === 'static' ? pngResult?.url : gifResult?.url;
-  const showEncodedImg =
-    sourceView === 'encoded' && Boolean(encodedSrc) && !eyedropperActive;
+  const encodedStaticSrc =
+    settings.animation === 'static' ? pngResult?.url : undefined;
+  const showEncodedStaticImg =
+    sourceView === 'encoded' &&
+    settings.animation === 'static' &&
+    Boolean(encodedStaticSrc) &&
+    !eyedropperActive;
+
+  const isAllPsdLayersHidden =
+    media.format === 'psd' &&
+    Boolean(media.psdLayers?.length) &&
+    media.psdLayers!.every((l) => !l.visible);
+  const isOutputEmpty =
+    Boolean(prepared.bbox.isEmpty) ||
+    (settings.animation === 'static'
+      ? pngResult !== null && !pngResult.hasVisibleContent
+      : gifResult !== null && !gifResult.hasVisibleContent);
 
   const displayPx = Math.round(128 * (zoomPct / 100));
-  const splitDisplayPx =
-    zoomPct === 100 ? 128 : zoomPct === 200 ? 192 : 288;
+  const rawSplitPx = zoomPct === 100 ? 128 : zoomPct === 200 ? 192 : 288;
+  const maxSideBySidePx = Math.max(
+    128,
+    Math.floor(Math.min((wellSize.width - 56) / 2, wellSize.height - 96)),
+  );
+  const splitDisplayPx = Math.min(rawSplitPx, maxSideBySidePx);
 
   const stageBgClass =
     previewTheme === 'light'
@@ -362,16 +498,16 @@ export function CanvasViewport({
       ? (pngResult?.borderClipPixels ?? 0)
       : (gifResult?.borderClipPixels ?? 0);
 
-  const currentFrameIdx = Math.min(
-    totalFrames - 1,
-    Math.floor(progress * totalFrames),
-  );
-  const fps = Math.round(totalFrames / Math.max(0.16, settings.durationSec));
+  const fps = Math.round((totalFrames * 1000) / Math.max(20, activeDurationMs));
 
   const stepFrame = (delta: number) => {
     setIsPlaying(false);
     const nextIdx = (currentFrameIdx + delta + totalFrames) % totalFrames;
-    setProgress(nextIdx / totalFrames);
+    setProgress(
+      activeDelaysMs
+        ? getFrameStartProgress(activeDelaysMs, nextIdx)
+        : nextIdx / totalFrames,
+    );
   };
 
   const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -434,11 +570,15 @@ export function CanvasViewport({
   return (
     <main className="flex min-w-0 flex-1 flex-col bg-[#0D0E10]">
       {/* Viewport Toolbar */}
-      <div className="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-[#26292E] bg-[#141619] px-2 py-1.5 text-[10.5px] xl:px-3">
+      <div
+        data-tour="canvas-tools"
+        className="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-[#26292E] bg-[#141619] px-2 py-1.5 text-[10.5px] xl:px-3"
+      >
         <div className="flex items-center gap-0.5">
           <button
             type="button"
             onClick={() => onToggleEyedropper(false)}
+            title="キャンバスをドラッグして位置調整、⌘+ホイールで拡大縮小"
             className={`inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 font-medium transition ${
               !eyedropperActive
                 ? 'bg-[#23272F] text-white'
@@ -451,6 +591,7 @@ export function CanvasViewport({
           <button
             type="button"
             onClick={onOpenCropEditor}
+            title="元画像の使いたい範囲だけを切り出します"
             className="inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 font-medium text-[#9CA3AF] transition hover:bg-[#1E2128] hover:text-white"
           >
             <Crop className="h-3 w-3 shrink-0" />
@@ -465,6 +606,7 @@ export function CanvasViewport({
           <button
             type="button"
             onClick={() => onToggleEyedropper(!eyedropperActive)}
+            title="背景色をクリックして、その単色背景を透明にします"
             className={`inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 font-medium transition ${
               eyedropperActive
                 ? 'bg-[#2563EB] text-white'
@@ -491,15 +633,32 @@ export function CanvasViewport({
           <div className="flex rounded-[2px] border border-[#26292E] bg-[#0D0E10] p-0.5">
             {(
               [
-                { id: 'dark', label: 'Dark' },
-                { id: 'light', label: 'Light' },
-                { id: 'split', label: 'Split' },
-                { id: 'checker', label: 'Grid' },
+                {
+                  id: 'dark',
+                  label: 'Dark',
+                  title: 'Slackのダークモード背景 (#1A1D21) で確認',
+                },
+                {
+                  id: 'light',
+                  label: 'Light',
+                  title: 'Slackのライトモード背景 (#FFFFFF) で確認',
+                },
+                {
+                  id: 'split',
+                  label: 'Split',
+                  title: 'ダーク背景とライト背景を並べて同時確認',
+                },
+                {
+                  id: 'checker',
+                  label: 'Grid',
+                  title: '市松模様で透過状態を確認',
+                },
               ] as const
             ).map((t) => (
               <button
                 key={t.id}
                 type="button"
+                title={t.title}
                 onClick={() => onChangeTheme(t.id)}
                 className={`h-5 whitespace-nowrap rounded-[2px] px-1.5 text-[10px] font-medium ${
                   previewTheme === t.id
@@ -516,6 +675,7 @@ export function CanvasViewport({
             <button
               type="button"
               onClick={() => onChangeSourceView('live')}
+              title="編集中のリアルタイム表示"
               className={`h-5 whitespace-nowrap rounded-[2px] px-1.5 text-[10px] font-medium ${
                 sourceView === 'live'
                   ? 'bg-[#23272F] text-white'
@@ -527,6 +687,7 @@ export function CanvasViewport({
             <button
               type="button"
               onClick={() => onChangeSourceView('encoded')}
+              title="実際に保存されるGIF/PNGの見た目を確認"
               className={`h-5 whitespace-nowrap rounded-[2px] px-1.5 text-[10px] font-medium ${
                 sourceView === 'encoded'
                   ? 'bg-[#2563EB] text-white'
@@ -559,8 +720,9 @@ export function CanvasViewport({
       {/* Main Interactive Artboard Well */}
       <div
         ref={artboardWellRef}
-        className="relative flex flex-1 flex-col items-center justify-center overflow-hidden bg-[#0D0E10] p-4"
+        className="relative flex flex-1 flex-col overflow-auto bg-[#0D0E10] p-4"
       >
+        <div className="m-auto flex w-full flex-col items-center">
         {aiCutoutStatus.running && (
           <div className="mb-3 flex w-full max-w-sm flex-col gap-1.5 border border-[#3B82F6] bg-[#131E33] px-3 py-2 text-[11px] text-[#BFDBFE]">
             <div className="flex items-center justify-between font-mono text-[10px]">
@@ -576,29 +738,95 @@ export function CanvasViewport({
           </div>
         )}
 
-        {!aiCutoutStatus.running &&
-          hasOpaqueBg &&
-          !settings.cutoutEnabled &&
-          settings.bgRemoveMode === 'none' && (
+        {isOutputEmpty && !eyedropperActive && (
+          <div
+            role="alert"
+            className="mb-3 flex w-full max-w-lg flex-col gap-1 border border-[#92400E] bg-[#271B0C] px-3 py-2 text-[11px] text-[#FDE68A]"
+          >
+            <div className="font-semibold text-[#FBBF24]">
+              表示できるピクセルがありません（全透明のため保存できません）
+            </div>
+            <div className="text-[10.5px] leading-relaxed text-[#FCD34D]">
+              {isAllPsdLayersHidden
+                ? 'すべてのPSDレイヤーが非表示になっています。右パネルの目のアイコンから表示したいレイヤーをオンにしてください。'
+                : prepared.bbox.isEmpty
+                  ? '元画像が透明のみ、または背景透過・切り抜きで被写体がすべて消えています。許容値・切り抜き強度を下げるか、「切り抜き編集」の残すブラシで復元してください。'
+                  : '128px縮小やGIF透過閾値によって描画が消えました。対象範囲をトリミング拡大するか、透過閾値を下げて（またはスケール／フチドリを増やして）ください。'}
+            </div>
+          </div>
+        )}
+
+        {(() => {
+          const needsBgCutoutHint =
+            hasOpaqueBg &&
+            !settings.cutoutEnabled &&
+            settings.bgRemoveMode === 'none';
+          const aspectRatio = Math.max(
+            media.width / Math.max(1, media.height),
+            media.height / Math.max(1, media.width),
+          );
+          const showCropOnlyHint =
+            !needsBgCutoutHint &&
+            !settings.cropRect &&
+            aspectRatio >= AUTO_CROP_ASPECT_THRESHOLD;
+
+          if (
+            aiCutoutStatus.running ||
+            eyedropperActive ||
+            isOutputEmpty ||
+            dismissedHintMedia === media ||
+            (!needsBgCutoutHint && !showCropOnlyHint)
+          ) {
+            return null;
+          }
+
+          return (
             <div className="mb-3 flex flex-wrap items-center justify-center gap-2 border border-[#2D313A] bg-[#141619] px-3 py-1.5 text-[11px] text-[#D1D5DB]">
-              <span>写真・不透明背景を検出</span>
+              <span>
+                {needsBgCutoutHint
+                  ? '写真・不透明背景を検出'
+                  : '縦横比のある画像'}
+              </span>
+              {needsBgCutoutHint && (
+                <>
+                  <button
+                    type="button"
+                    onClick={onRunAutoCutout}
+                    className="inline-flex h-6 items-center gap-1 rounded-[2px] bg-[#2563EB] px-2.5 text-[11px] font-semibold text-white hover:bg-[#3B82F6]"
+                  >
+                    <Scissors className="h-3 w-3" />
+                    AIで背景を自動切り抜き
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onOpenMaskBrush}
+                    className="inline-flex h-6 items-center rounded-[2px] border border-[#2D313A] bg-[#1C1F24] px-2 text-[10px] font-medium text-[#D1D5DB] hover:bg-[#23272E]"
+                  >
+                    手動で切り抜く
+                  </button>
+                </>
+              )}
+              {!settings.cropRect && (
+                <button
+                  type="button"
+                  onClick={onOpenCropEditor}
+                  className="inline-flex h-6 items-center gap-1 rounded-[2px] border border-[#2D313A] bg-[#1C1F24] px-2 text-[10px] font-medium text-[#D1D5DB] hover:bg-[#23272E]"
+                >
+                  <Crop className="h-3 w-3" />
+                  トリミング
+                </button>
+              )}
               <button
                 type="button"
-                onClick={onRunAutoCutout}
-                className="inline-flex h-6 items-center gap-1 rounded-[2px] bg-[#2563EB] px-2.5 text-[11px] font-semibold text-white hover:bg-[#3B82F6]"
+                onClick={() => setDismissedHintMedia(media)}
+                aria-label="ヒントを閉じる"
+                className="inline-flex h-5 w-5 items-center justify-center rounded-[2px] text-[#6B7280] hover:bg-[#1E2128] hover:text-[#D1D5DB]"
               >
-                <Scissors className="h-3 w-3" />
-                AIで背景を自動切り抜き
-              </button>
-              <button
-                type="button"
-                onClick={onOpenMaskBrush}
-                className="inline-flex h-6 items-center rounded-[2px] border border-[#2D313A] bg-[#1C1F24] px-2 text-[10px] font-medium text-[#D1D5DB] hover:bg-[#23272E]"
-              >
-                手動で切り抜く
+                <X className="h-3 w-3" />
               </button>
             </div>
-          )}
+          );
+        })()}
 
         {eyedropperActive && (
           <div className="mb-3 border border-[#3B82F6] bg-[#131E33] px-3 py-1 text-[11px] font-medium text-[#BFDBFE]">
@@ -607,7 +835,7 @@ export function CanvasViewport({
         )}
 
         {previewTheme === 'split' && !eyedropperActive ? (
-          <div className="flex flex-wrap items-center justify-center gap-4">
+          <div className="flex flex-wrap items-center justify-center gap-4 sm:flex-nowrap">
             <div className="flex flex-col items-center gap-1.5">
               <div
                 className="relative border border-[#2D313A] bg-[#1A1D21]"
@@ -617,9 +845,9 @@ export function CanvasViewport({
                 onPointerUp={handlePointerUp}
                 onDoubleClick={() => onUpdateSettings({ offsetX: 0, offsetY: 0 })}
               >
-                {showEncodedImg && encodedSrc ? (
+                {showEncodedStaticImg && encodedStaticSrc ? (
                   <img
-                    src={encodedSrc}
+                    src={encodedStaticSrc}
                     alt="Dark Preview"
                     className="h-full w-full select-none object-contain"
                     draggable={false}
@@ -645,9 +873,9 @@ export function CanvasViewport({
                 onPointerUp={handlePointerUp}
                 onDoubleClick={() => onUpdateSettings({ offsetX: 0, offsetY: 0 })}
               >
-                {showEncodedImg && encodedSrc ? (
+                {showEncodedStaticImg && encodedStaticSrc ? (
                   <img
-                    src={encodedSrc}
+                    src={encodedStaticSrc}
                     alt="Light Preview"
                     className="h-full w-full select-none object-contain"
                     draggable={false}
@@ -689,9 +917,9 @@ export function CanvasViewport({
               <div className="pointer-events-none absolute right-0 left-0 top-1/2 h-px bg-[#3B82F6]/80" />
             )}
 
-            {showEncodedImg && encodedSrc ? (
+            {showEncodedStaticImg && encodedStaticSrc ? (
               <img
-                src={encodedSrc}
+                src={encodedStaticSrc}
                 alt="Slack Emoji Preview"
                 className="h-full w-full select-none object-contain"
                 draggable={false}
@@ -718,6 +946,7 @@ export function CanvasViewport({
               : 'ドラッグ: 移動 / ⌘+ホイール(ピンチ): 拡縮 / ダブルクリック: 中央'}
           </span>
         </div>
+        </div>
       </div>
 
       {/* Dual-Theme Actual Slack Size Verification Strip */}
@@ -730,12 +959,12 @@ export function CanvasViewport({
             </span>
             <canvas
               ref={dark32Ref}
-              className={showEncodedImg ? 'hidden' : 'h-8 w-8'}
+              className={showEncodedStaticImg ? 'hidden' : 'h-8 w-8'}
               title="32×32 リアクション"
             />
-            {showEncodedImg && encodedSrc && (
+            {showEncodedStaticImg && encodedStaticSrc && (
               <img
-                src={encodedSrc}
+                src={encodedStaticSrc}
                 alt=""
                 className="h-8 w-8 select-none object-contain"
                 title="32×32 リアクション (出力)"
@@ -744,24 +973,32 @@ export function CanvasViewport({
             )}
             <canvas
               ref={dark22Ref}
-              className={showEncodedImg ? 'hidden' : 'h-[22px] w-[22px]'}
+              className={showEncodedStaticImg ? 'hidden' : 'h-[22px] w-[22px]'}
               title="22×22 本文"
             />
-            {showEncodedImg && encodedSrc && (
+            {showEncodedStaticImg && encodedStaticSrc && (
               <img
-                src={encodedSrc}
+                src={encodedStaticSrc}
                 alt=""
                 className="h-[22px] w-[22px] select-none object-contain"
                 title="22×22 本文 (出力)"
                 draggable={false}
               />
             )}
-            {encodedSrc && (
-              <span className="inline-flex items-center gap-1 rounded-[2px] border border-[#1D9BD1]/40 bg-[#1164A3]/25 px-1.5 py-0.5 text-[11px] font-medium text-[#E5E7EB]">
-                <img src={encodedSrc} alt="" className="h-4 w-4 object-contain" />
-                <span className="tabular-nums">3</span>
-              </span>
-            )}
+            <span className="inline-flex items-center gap-1 rounded-[2px] border border-[#1D9BD1]/40 bg-[#1164A3]/25 px-1.5 py-0.5 text-[11px] font-medium text-[#E5E7EB]">
+              <canvas
+                ref={dark16Ref}
+                className={showEncodedStaticImg ? 'hidden' : 'h-4 w-4'}
+              />
+              {showEncodedStaticImg && encodedStaticSrc && (
+                <img
+                  src={encodedStaticSrc}
+                  alt=""
+                  className="h-4 w-4 object-contain"
+                />
+              )}
+              <span className="tabular-nums">3</span>
+            </span>
           </div>
 
           {/* Slack Light Swatches */}
@@ -771,12 +1008,12 @@ export function CanvasViewport({
             </span>
             <canvas
               ref={light32Ref}
-              className={showEncodedImg ? 'hidden' : 'h-8 w-8'}
+              className={showEncodedStaticImg ? 'hidden' : 'h-8 w-8'}
               title="32×32 リアクション"
             />
-            {showEncodedImg && encodedSrc && (
+            {showEncodedStaticImg && encodedStaticSrc && (
               <img
-                src={encodedSrc}
+                src={encodedStaticSrc}
                 alt=""
                 className="h-8 w-8 select-none object-contain"
                 title="32×32 リアクション (出力)"
@@ -785,38 +1022,50 @@ export function CanvasViewport({
             )}
             <canvas
               ref={light22Ref}
-              className={showEncodedImg ? 'hidden' : 'h-[22px] w-[22px]'}
+              className={showEncodedStaticImg ? 'hidden' : 'h-[22px] w-[22px]'}
               title="22×22 本文"
             />
-            {showEncodedImg && encodedSrc && (
+            {showEncodedStaticImg && encodedStaticSrc && (
               <img
-                src={encodedSrc}
+                src={encodedStaticSrc}
                 alt=""
                 className="h-[22px] w-[22px] select-none object-contain"
                 title="22×22 本文 (出力)"
                 draggable={false}
               />
             )}
-            {encodedSrc && (
-              <span className="inline-flex items-center gap-1 rounded-[2px] border border-[#CBD5E1] bg-[#F1F5F9] px-1.5 py-0.5 text-[11px] font-medium text-[#0F172A]">
-                <img src={encodedSrc} alt="" className="h-4 w-4 object-contain" />
-                <span className="tabular-nums">3</span>
-              </span>
-            )}
+            <span className="inline-flex items-center gap-1 rounded-[2px] border border-[#CBD5E1] bg-[#F1F5F9] px-1.5 py-0.5 text-[11px] font-medium text-[#0F172A]">
+              <canvas
+                ref={light16Ref}
+                className={showEncodedStaticImg ? 'hidden' : 'h-4 w-4'}
+              />
+              {showEncodedStaticImg && encodedStaticSrc && (
+                <img
+                  src={encodedStaticSrc}
+                  alt=""
+                  className="h-4 w-4 object-contain"
+                />
+              )}
+              <span className="tabular-nums">3</span>
+            </span>
           </div>
         </div>
 
         <div className="hidden items-center gap-2 font-mono text-[10px] text-[#6B7280] xl:flex">
           <span className="text-[#9CA3AF]">:{settings.emojiName}:</span>
           <span>·</span>
-          <span>{showEncodedImg ? 'ENCODED GIF' : 'REALTIME CANVAS'}</span>
+          <span>
+            {isEncodedGifView || showEncodedStaticImg
+              ? 'ENCODED OUTPUT'
+              : 'REALTIME CANVAS'}
+          </span>
         </div>
       </div>
 
       {/* Transport & Timeline Bar */}
-      <div className="flex h-9 shrink-0 items-center justify-between gap-3 border-t border-[#26292E] bg-[#141619] px-3">
+      <div className="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-t border-[#26292E] bg-[#141619] px-3 py-1.5 sm:h-9 sm:flex-nowrap sm:py-0">
         {meta.isAnimated ? (
-          <div className="flex flex-1 items-center gap-2">
+          <div className="flex min-w-0 flex-1 items-center gap-2">
             <div className="flex items-center gap-0.5">
               <button
                 type="button"
@@ -859,13 +1108,13 @@ export function CanvasViewport({
                 setProgress(parseFloat(e.target.value));
               }}
               aria-label="タイムライン"
-              className="studio-slider flex-1"
+              className="studio-slider min-w-[60px] flex-1"
             />
 
-            <span className="font-mono text-[10px] tabular-nums text-[#9CA3AF]">
+            <span className="shrink-0 whitespace-nowrap font-mono text-[10px] tabular-nums text-[#9CA3AF]">
               F{String(currentFrameIdx + 1).padStart(2, '0')}/
               {String(totalFrames).padStart(2, '0')} · {fps}fps ·{' '}
-              {settings.durationSec.toFixed(2)}s
+              {(activeDurationMs / 1000).toFixed(2)}s
             </span>
           </div>
         ) : (
@@ -874,14 +1123,30 @@ export function CanvasViewport({
           </span>
         )}
 
-        <div className="flex items-center gap-1.5 font-mono text-[10px] tabular-nums">
+        <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap font-mono text-[10px] tabular-nums">
           <span
             className={`h-1.5 w-1.5 rounded-[1px] ${
-              clipCount === 0 ? 'bg-[#10B981]' : 'bg-[#F59E0B]'
+              isOutputEmpty
+                ? 'bg-[#EF4444]'
+                : clipCount === 0
+                  ? 'bg-[#10B981]'
+                  : 'bg-[#F59E0B]'
             }`}
           />
-          <span className={clipCount === 0 ? 'text-[#9CA3AF]' : 'text-[#FCD34D]'}>
-            {clipCount === 0 ? '見切れなし' : `端接触 ${clipCount}px`}
+          <span
+            className={
+              isOutputEmpty
+                ? 'text-[#FCA5A5]'
+                : clipCount === 0
+                  ? 'text-[#9CA3AF]'
+                  : 'text-[#FCD34D]'
+            }
+          >
+            {isOutputEmpty
+              ? '出力が空（全透明）'
+              : clipCount === 0
+                ? '見切れなし'
+                : `端接触 ${clipCount}px`}
           </span>
         </div>
       </div>

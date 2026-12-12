@@ -61,6 +61,21 @@
   cursor: pointer;
 }
 
+.studio-slider:focus-visible {
+  outline: 1px solid #3b82f6;
+  outline-offset: 4px;
+}
+
+.studio-slider:focus-visible::-webkit-slider-thumb {
+  background: #60a5fa;
+  border-color: #ffffff;
+}
+
+.studio-slider:focus-visible::-moz-range-thumb {
+  background: #60a5fa;
+  border-color: #ffffff;
+}
+
 .studio-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;

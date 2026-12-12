@@ -258,6 +258,17 @@ export async function loadPsdBuffer(
 ): Promise<LoadedMedia> {
   const { readPsd } = await import('ag-psd');
   const psd = readPsd(buffer);
+  if (
+    psd.width <= 0 ||
+    psd.height <= 0 ||
+    psd.width > 16384 ||
+    psd.height > 16384 ||
+    psd.width * psd.height > 100_000_000
+  ) {
+    throw new Error(
+      'PSDファイルの解像度が大きすぎるため読み込めません。縮小して書き出してから再度お試しください。',
+    );
+  }
   const { width, height, scale } = computeNormalizedPsdBounds(
     psd.width,
     psd.height,

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ANIMATION_PRESETS } from '../lib/animations/registry';
 import { computeAnimationFrameState } from '../lib/animations/renderer';
+import { computeUnionAlphaBBox } from '../lib/processing/preprocess';
 
 describe('animation math & rotation direction', () => {
   it('produces negative rotation radians for CCW and positive for CW in Canvas 2D', () => {
@@ -36,5 +37,66 @@ describe('animation math & rotation direction', () => {
         expect(Number.isFinite(st.hueDeg)).toBe(true);
       }
     }
+  });
+
+  it('keeps default bounce, shake, glitch, and other non-peek presets clear of 128x128 borders', () => {
+    const shapes = [
+      { name: 'circle-100', w: 100, h: 100, mecRadius: 50, points: Array.from({ length: 16 }, (_, i) => ({ x: 50 * Math.cos((2 * Math.PI * i) / 16), y: 50 * Math.sin((2 * Math.PI * i) / 16) })) },
+      { name: 'square-100', w: 100, h: 100, mecRadius: 50 * Math.SQRT2, points: [{ x: -50, y: -50 }, { x: 50, y: -50 }, { x: 50, y: 50 }, { x: -50, y: 50 }] },
+      { name: 'portrait-50x100', w: 50, h: 100, mecRadius: Math.hypot(25, 50), points: [{ x: -25, y: -50 }, { x: 25, y: -50 }, { x: 25, y: 50 }, { x: -25, y: 50 }] },
+    ];
+
+    const availDiameter = 128 - 4 * 2; // default paddingPx=4
+    for (const preset of ANIMATION_PRESETS) {
+      if (preset.id === 'peek') continue; // peek intentionally slides in from bottom edge
+      for (const shape of shapes) {
+        const baseScale = preset.usesEnclosingCircle
+          ? (availDiameter * 0.5 * preset.headroomScale) / shape.mecRadius
+          : (availDiameter * preset.headroomScale) / Math.max(shape.w, shape.h);
+
+        for (let k = 0; k < 64; k++) {
+          const st = computeAnimationFrameState(preset.id, k / 64, {
+            direction: 'ccw',
+            intensity: 100,
+            easing: 'linear',
+          });
+          const cos = Math.cos(st.rotationRad);
+          const sin = Math.sin(st.rotationRad);
+          const glitchShifts = st.glitchOffsetNorm !== 0 ? [-st.glitchOffsetNorm * 128, 0, st.glitchOffsetNorm * 128] : [0];
+
+          for (const extraX of glitchShifts) {
+            for (const pt of shape.points) {
+              const sx = pt.x * baseScale * st.scaleX;
+              const sy = pt.y * baseScale * st.scaleY;
+              const rx = sx * cos - sy * sin;
+              const ry = sx * sin + sy * cos;
+              const outX = 64 + st.txNorm * 128 + extraX + rx;
+              const outY = 64 + st.tyNorm * 128 + ry;
+              expect(outX, `${preset.id}/${shape.name}@${k}`).toBeGreaterThan(1);
+              expect(outX, `${preset.id}/${shape.name}@${k}`).toBeLessThan(127);
+              expect(outY, `${preset.id}/${shape.name}@${k}`).toBeGreaterThan(1);
+              expect(outY, `${preset.id}/${shape.name}@${k}`).toBeLessThan(127);
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it('computes shared union bounding box across moving frames so original GIF motion is preserved', () => {
+    const movingBBoxes = [
+      { minX: 8, minY: 48, maxX: 39, maxY: 79, width: 32, height: 32, cx: 24, cy: 64, isEmpty: false },
+      { minX: 48, minY: 48, maxX: 79, maxY: 79, width: 32, height: 32, cx: 64, cy: 64, isEmpty: false },
+      { minX: 88, minY: 48, maxX: 119, maxY: 79, width: 32, height: 32, cx: 104, cy: 64, isEmpty: false },
+    ];
+
+    const union = computeUnionAlphaBBox(movingBBoxes, 128, 128);
+    expect(union.isEmpty).toBe(false);
+    expect(union.minX).toBe(8);
+    expect(union.maxX).toBe(119);
+    expect(union.width).toBe(112);
+    expect(union.height).toBe(32);
+    expect(union.cx).toBe(64);
+    expect(union.cy).toBe(64);
   });
 });

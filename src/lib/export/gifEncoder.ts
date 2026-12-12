@@ -2,11 +2,14 @@ import { applyPalette, GIFEncoder, quantize } from 'gifenc';
 import type { EditorSettings, GifExportResult } from '../../types/emoji';
 import { getAnimationMeta, normalizeSlackShortcode } from '../animations/registry';
 import { renderEmojiFrame } from '../animations/renderer';
-import { countBorderClipPixels } from '../processing/geometry';
-import { binarizeAlphaForGif } from '../processing/imageEffects';
+import {
+  countBorderClipPixels,
+  hasVisiblePixels,
+} from '../processing/geometry';
 import type { PreparedSource } from '../processing/preprocess';
 import {
   SLACK_EMOJI_MAX_BYTES,
+  SLACK_EMOJI_MAX_FRAMES,
   SLACK_EMOJI_SAFE_TARGET_BYTES,
   verifyGifBytes,
 } from './gifVerifier';
@@ -43,7 +46,26 @@ export interface FrameSchedule {
 }
 
 /**
- * Computes an integer frame count and centisecond-aligned delay (>= 20ms)
+ * Distributes `targetDurationMs` across `frameCount` frames in 10ms (1cs) steps (>= 20ms each)
+ * using cumulative rounding so total loop duration matches the target without rounding drift.
+ */
+export function distributeFrameDelaysMs(
+  targetDurationMs: number,
+  frameCount: number,
+): number[] {
+  const count = Math.max(1, Math.round(frameCount));
+  const totalCs = Math.max(count * 2, Math.round(targetDurationMs / 10));
+  const delays: number[] = [];
+  for (let i = 0; i < count; i++) {
+    const startCs = Math.round((i * totalCs) / count);
+    const endCs = Math.round(((i + 1) * totalCs) / count);
+    delays.push(Math.max(2, endCs - startCs) * 10);
+  }
+  return delays;
+}
+
+/**
+ * Computes an integer frame count (<= 50 Slack max) and centisecond-aligned delay (>= 20ms)
  * matching browser/Slack GIF playback rules without timing clamping.
  */
 export function computeFrameSchedule(
@@ -52,19 +74,29 @@ export function computeFrameSchedule(
   manualFrames: number,
 ): FrameSchedule {
   const clampedDur = Math.max(0.16, Math.min(5.0, durationSec));
+  const targetDurationMs = Math.round(clampedDur * 1000);
+  const maxFeasibleFrames = Math.max(1, Math.floor(Math.round(clampedDur * 100) / 2));
 
   if (frameCountMode === 'manual') {
-    const frames = Math.max(4, Math.min(60, Math.round(manualFrames)));
-    const rawDelayCs = Math.max(2, Math.round((clampedDur * 100) / frames));
-    const delayMs = rawDelayCs * 10;
+    const frames = Math.max(
+      1,
+      Math.min(
+        SLACK_EMOJI_MAX_FRAMES,
+        maxFeasibleFrames,
+        Math.max(4, Math.round(manualFrames)),
+      ),
+    );
+    const delays = distributeFrameDelaysMs(targetDurationMs, frames);
+    const totalMs = delays.reduce((a, b) => a + b, 0);
+    const delayMs = Math.round(totalMs / frames / 10) * 10;
     return {
       frameCount: frames,
       delayMs,
-      actualDurationSec: Number(((frames * delayMs) / 1000).toFixed(2)),
+      actualDurationSec: Number((totalMs / 1000).toFixed(2)),
     };
   }
 
-  // Pick a target delay in centiseconds (2..10 cs) so slow loops don't bloat frame counts
+  // Pick a target delay in centiseconds (2..8 cs) so slow loops don't bloat frame counts
   let targetDelayCs = 5; // 50ms (20 fps) default
   if (clampedDur <= 0.3) {
     targetDelayCs = 2; // 20ms (50 fps)
@@ -75,19 +107,26 @@ export function computeFrameSchedule(
   } else if (clampedDur <= 2.2) {
     targetDelayCs = 5; // 50ms
   } else if (clampedDur <= 3.2) {
-    targetDelayCs = 6; // 60ms
+    targetDelayCs = 7; // 70ms (keeps 3.04s..3.20s within 50 frames)
   } else {
     targetDelayCs = 8; // 80ms
   }
 
-  const frames = Math.max(6, Math.min(54, Math.round((clampedDur * 100) / targetDelayCs)));
-  const finalDelayCs = Math.max(2, Math.round((clampedDur * 100) / frames));
-  const delayMs = finalDelayCs * 10;
+  const frames = Math.max(
+    1,
+    Math.min(
+      SLACK_EMOJI_MAX_FRAMES,
+      maxFeasibleFrames,
+      Math.max(6, Math.round((clampedDur * 100) / targetDelayCs)),
+    ),
+  );
+  const delays = distributeFrameDelaysMs(targetDurationMs, frames);
+  const totalMs = delays.reduce((a, b) => a + b, 0);
 
   return {
     frameCount: frames,
-    delayMs,
-    actualDurationSec: Number(((frames * delayMs) / 1000).toFixed(2)),
+    delayMs: delays[0] ?? 50,
+    actualDurationSec: Number((totalMs / 1000).toFixed(2)),
   };
 }
 
@@ -281,6 +320,8 @@ export function encodeWithAutoOptimize(options: OptimizeGifOptions): {
   colorCount: number;
   wasOptimized: boolean;
   optimizationNote: string | null;
+  hasVisibleContent: boolean;
+  emptyFrameCount: number;
 } {
   const {
     width,
@@ -293,10 +334,25 @@ export function encodeWithAutoOptimize(options: OptimizeGifOptions): {
     autoOptimize128KB,
   } = options;
 
+  const safeInitialFrames = autoOptimize128KB
+    ? Math.max(1, Math.min(SLACK_EMOJI_MAX_FRAMES, initialFrameCount))
+    : Math.max(1, initialFrameCount);
+
   const sumDelays = (delays: number[]) =>
     delays.reduce((acc, d) => acc + Math.max(20, Math.round(d / 10) * 10), 0);
 
-  const firstRender = renderFramesAtCount(initialFrameCount, 1);
+  const summarizeVisibility = (frames: Uint8ClampedArray[]) => {
+    let emptyFrameCount = 0;
+    for (const f of frames) {
+      if (!hasVisiblePixels(f, 1)) emptyFrameCount++;
+    }
+    return {
+      emptyFrameCount,
+      hasVisibleContent: emptyFrameCount < frames.length,
+    };
+  };
+
+  const firstRender = renderFramesAtCount(safeInitialFrames, 1);
   let bytes = encodeFramesToGifBytes({
     width,
     height,
@@ -308,14 +364,19 @@ export function encodeWithAutoOptimize(options: OptimizeGifOptions): {
   });
 
   if (!autoOptimize128KB || bytes.length <= SLACK_EMOJI_SAFE_TARGET_BYTES) {
+    const vis = summarizeVisibility(firstRender.framesRgba);
     return {
       bytes,
       frameCount: firstRender.framesRgba.length,
       delayMs: firstRender.delaysMs[0] ?? 50,
       totalDurationMs: sumDelays(firstRender.delaysMs),
       colorCount: initialMaxColors,
-      wasOptimized: false,
-      optimizationNote: null,
+      wasOptimized: safeInitialFrames < initialFrameCount,
+      optimizationNote:
+        safeInitialFrames < initialFrameCount
+          ? `Slack上限50フレームに調整（${safeInitialFrames}f）`
+          : null,
+      ...vis,
     };
   }
 
@@ -338,6 +399,7 @@ export function encodeWithAutoOptimize(options: OptimizeGifOptions): {
     });
     bytes = attempt;
     if (bytes.length <= SLACK_EMOJI_SAFE_TARGET_BYTES) {
+      const vis = summarizeVisibility(firstRender.framesRgba);
       return {
         bytes,
         frameCount: firstRender.framesRgba.length,
@@ -346,6 +408,7 @@ export function encodeWithAutoOptimize(options: OptimizeGifOptions): {
         colorCount: colors,
         wasOptimized: true,
         optimizationNote: `128KB未満に最適化（色数 ${colors}色）`,
+        ...vis,
       };
     }
   }
@@ -354,14 +417,14 @@ export function encodeWithAutoOptimize(options: OptimizeGifOptions): {
   const activeColors = colorLadder[colorLadder.length - 1] ?? Math.min(32, initialMaxColors);
   const estimatedTarget = Math.max(
     6,
-    Math.floor((initialFrameCount * SLACK_EMOJI_SAFE_TARGET_BYTES * 0.88) / Math.max(1, bytes.length)),
+    Math.floor((safeInitialFrames * SLACK_EMOJI_SAFE_TARGET_BYTES * 0.88) / Math.max(1, bytes.length)),
   );
   const frameCandidates = Array.from(
     new Set([
-      Math.min(initialFrameCount - 1, estimatedTarget),
+      Math.min(safeInitialFrames - 1, estimatedTarget),
       Math.max(6, Math.floor(estimatedTarget * 0.72)),
     ]),
-  ).filter((n) => n >= 6 && n < initialFrameCount);
+  ).filter((n) => n >= 6 && n < safeInitialFrames);
 
   for (const reducedFrames of frameCandidates) {
     const renderReduced = renderFramesAtCount(reducedFrames, 1);
@@ -376,6 +439,7 @@ export function encodeWithAutoOptimize(options: OptimizeGifOptions): {
     });
     bytes = attempt;
     if (bytes.length <= SLACK_EMOJI_SAFE_TARGET_BYTES) {
+      const vis = summarizeVisibility(renderReduced.framesRgba);
       return {
         bytes,
         frameCount: renderReduced.framesRgba.length,
@@ -384,13 +448,14 @@ export function encodeWithAutoOptimize(options: OptimizeGifOptions): {
         colorCount: Math.min(32, activeColors),
         wasOptimized: true,
         optimizationNote: `128KB未満に最適化（${renderReduced.framesRgba.length}f・${Math.min(32, activeColors)}色）`,
+        ...vis,
       };
     }
   }
 
-  // Step 3: Quantization snap + 16 colors fallback (never exceed initialFrameCount)
+  // Step 3: Quantization snap + 16 colors fallback (never exceed safeInitialFrames)
   const fallbackFrames = Math.min(
-    initialFrameCount,
+    safeInitialFrames,
     Math.max(1, Math.min(12, estimatedTarget)),
   );
   let lastRender = renderFramesAtCount(fallbackFrames, 24);
@@ -422,7 +487,7 @@ export function encodeWithAutoOptimize(options: OptimizeGifOptions): {
     let bestColors = finalColors;
 
     for (const step of tighteningLadder) {
-      const targetFrames = Math.min(initialFrameCount, step.frames);
+      const targetFrames = Math.min(safeInitialFrames, step.frames);
       const targetColors = Math.min(initialMaxColors, step.colors);
       if (
         targetFrames >= lastRender.framesRgba.length &&
@@ -470,6 +535,7 @@ export function encodeWithAutoOptimize(options: OptimizeGifOptions): {
     }
   }
 
+  const vis = summarizeVisibility(lastRender.framesRgba);
   return {
     bytes,
     frameCount: lastRender.framesRgba.length,
@@ -478,6 +544,7 @@ export function encodeWithAutoOptimize(options: OptimizeGifOptions): {
     colorCount: finalColors,
     wasOptimized: true,
     optimizationNote: `128KB未満に軽量化（${lastRender.framesRgba.length}f・${finalColors}色）`,
+    ...vis,
   };
 }
 
@@ -494,7 +561,7 @@ export function exportAnimatedGif(
 
   const schedule = isOriginalGif
     ? {
-        frameCount: prepared.frames!.length,
+        frameCount: Math.min(SLACK_EMOJI_MAX_FRAMES, prepared.frames!.length),
         delayMs: prepared.frameDelaysMs?.[0] ?? 50,
         actualDurationSec: Number(
           (
@@ -508,19 +575,23 @@ export function exportAnimatedGif(
         settings.manualFrames,
       );
 
-  const totalDurationMs = isOriginalGif
-    ? (prepared.frameDelaysMs ?? []).reduce((a, b) => a + b, 0)
-    : schedule.frameCount * schedule.delayMs;
+  const targetDurationMs = Math.round(
+    Math.max(0.16, Math.min(5.0, settings.durationSec)) * 1000,
+  );
 
   let maxBorderClips = 0;
 
   const renderFramesAtCount = (frameCount: number, quantizeStep: number) => {
+    maxBorderClips = 0;
     const framesRgba: Uint8ClampedArray[] = [];
     const delaysMs: number[] = [];
 
     if (isOriginalGif && prepared.frames && prepared.frameDelaysMs) {
       const srcLen = prepared.frames.length;
       const samples = sampleOriginalFrameIndices(srcLen, frameCount);
+      let cumSrcMs = 0;
+      let prevCumCs = 0;
+
       for (const { index: i, nextIndex } of samples) {
         const canvas = renderEmojiFrame(prepared, settings, i / srcLen, {
           outputSize: size,
@@ -531,7 +602,6 @@ export function exportAnimatedGif(
         const ctx = canvas.getContext('2d', { willReadFrequently: true });
         if (!ctx) continue;
         const data = new Uint8ClampedArray(ctx.getImageData(0, 0, size, size).data);
-        binarizeAlphaForGif(data, settings.alphaThreshold, quantizeStep);
         maxBorderClips = Math.max(
           maxBorderClips,
           countBorderClipPixels(data, size, size, 1),
@@ -540,15 +610,16 @@ export function exportAnimatedGif(
         const combinedDelay = prepared.frameDelaysMs
           .slice(i, nextIndex)
           .reduce((a, b) => a + b, 0);
-        delaysMs.push(Math.max(20, Math.round(combinedDelay / 10) * 10));
+        cumSrcMs += combinedDelay;
+        const targetCumCs = Math.round(cumSrcMs / 10);
+        const delayCs = Math.max(2, targetCumCs - prevCumCs);
+        prevCumCs += delayCs;
+        delaysMs.push(delayCs * 10);
       }
       return { framesRgba, delaysMs };
     }
 
-    const perFrameDelayMs = Math.max(
-      20,
-      Math.round(totalDurationMs / frameCount / 10) * 10,
-    );
+    const frameDelays = distributeFrameDelaysMs(targetDurationMs, frameCount);
 
     for (let i = 0; i < frameCount; i++) {
       const t = i / frameCount;
@@ -565,7 +636,7 @@ export function exportAnimatedGif(
         countBorderClipPixels(data, size, size, 1),
       );
       framesRgba.push(data);
-      delaysMs.push(perFrameDelayMs);
+      delaysMs.push(frameDelays[i] ?? 50);
     }
 
     return { framesRgba, delaysMs };
@@ -600,6 +671,8 @@ export function exportAnimatedGif(
     wasOptimized: result.wasOptimized,
     optimizationNote: result.optimizationNote,
     borderClipPixels: maxBorderClips,
+    hasVisibleContent: result.hasVisibleContent,
+    emptyFrameCount: result.emptyFrameCount,
     verification,
   };
 }

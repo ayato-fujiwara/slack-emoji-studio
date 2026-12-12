@@ -3,7 +3,12 @@ import { initializeCanvas, readPsd, writePsdUint8Array } from 'ag-psd';
 import { GifReader } from 'omggif';
 import { describe, expect, it } from 'vitest';
 import { encodeFramesToGifBytes } from '../lib/export/gifEncoder';
-import { hasPdfHeader } from '../lib/loaders/aiPdfLoader';
+import { hasPdfHeader, loadAiOrPdf } from '../lib/loaders/aiPdfLoader';
+import {
+  computeGifDecodePlan,
+  GIF_MAX_STORED_FRAMES,
+  GIF_MAX_STORED_PIXELS,
+} from '../lib/loaders/gifLoader';
 import { hasHeicHeader } from '../lib/loaders/heicLoader';
 import {
   computeNormalizedPsdBounds,
@@ -100,11 +105,31 @@ describe('media format loaders & parsers', () => {
     expect(sanitizeEmojiName('サメだけ.png')).toBe('custom_emoji');
   });
 
-  it('bundles valid PDF-compatible shark.ai sample in public/samples/shark.ai', () => {
-    const sampleUrl = new URL('../../public/samples/shark.ai', import.meta.url);
-    const bytes = readFileSync(sampleUrl);
-    expect(bytes.length).toBeGreaterThan(100_000);
-    expect(hasPdfHeader(new Uint8Array(bytes))).toBe(true);
+  it('bundles valid vector and photo samples with thumbnails in public/samples/', () => {
+    const vectorBytes = readFileSync(
+      new URL('../../public/samples/shark-vector.ai', import.meta.url),
+    );
+    expect(vectorBytes.length).toBeGreaterThan(100_000);
+    expect(hasPdfHeader(new Uint8Array(vectorBytes))).toBe(true);
+
+    const vectorThumb = readFileSync(
+      new URL('../../public/samples/shark-vector-thumb.png', import.meta.url),
+    );
+    expect(Array.from(vectorThumb.subarray(0, 4))).toEqual([
+      0x89, 0x50, 0x4e, 0x47,
+    ]);
+
+    const photoBytes = readFileSync(
+      new URL('../../public/samples/shark-photo.jpg', import.meta.url),
+    );
+    expect(photoBytes.length).toBeGreaterThan(50_000);
+    expect(Array.from(photoBytes.subarray(0, 3))).toEqual([0xff, 0xd8, 0xff]);
+
+    const photoThumb = readFileSync(
+      new URL('../../public/samples/shark-photo-thumb.jpg', import.meta.url),
+    );
+    expect(photoThumb.length).toBeGreaterThan(1_000);
+    expect(Array.from(photoThumb.subarray(0, 3))).toEqual([0xff, 0xd8, 0xff]);
   });
 
   it('detects .heic/.heif files and validates ISO BMFF ftyp HEIC header', () => {
@@ -200,5 +225,36 @@ describe('media format loaders & parsers', () => {
       idx === 0 ? { ...l, visible: false } : l,
     );
     expect(isPsdLayerVisibilityUnmodified(toggledLayers)).toBe(false);
+  });
+
+  it('reports format-specific recovery guidance for corrupt PDF vs non-PDF AI and detects PDF MIME', async () => {
+    const badBytes = new TextEncoder().encode('not a pdf');
+    await expect(
+      loadAiOrPdf(badBytes, 'broken.pdf', 'broken', 'pdf'),
+    ).rejects.toThrow(/有効なPDFデータが見つかりませんでした/);
+    await expect(
+      loadAiOrPdf(badBytes, 'legacy.ai', 'legacy', 'ai'),
+    ).rejects.toThrow(/この \.ai ファイルにはPDF互換データが含まれていません/);
+
+    const pdfNoExt = new File([new Uint8Array([0])], 'document', {
+      type: 'application/pdf',
+    });
+    expect(detectFormat(pdfNoExt)).toBe('pdf');
+  });
+
+  it('bounds memory budget for oversized or long animated GIFs', () => {
+    const plan = computeGifDecodePlan(1920, 1080, 200);
+    expect(plan.sampleSlices.length).toBe(GIF_MAX_STORED_FRAMES);
+    expect(
+      plan.targetWidth * plan.targetHeight * plan.sampleSlices.length,
+    ).toBeLessThanOrEqual(GIF_MAX_STORED_PIXELS);
+    expect(Math.max(plan.targetWidth, plan.targetHeight)).toBeLessThanOrEqual(512);
+
+    expect(() => computeGifDecodePlan(10000, 1000, 10)).toThrow(
+      /解像度が大きすぎる/,
+    );
+    expect(() => computeGifDecodePlan(128, 128, 700)).toThrow(
+      /フレーム数が多すぎる/,
+    );
   });
 });

@@ -1,13 +1,20 @@
 import { GifReader } from 'omggif';
 import { describe, expect, it } from 'vitest';
 import {
+  decodeGifForPlayback,
+  findFrameIndexAtTimeMs,
+  getFrameStartProgress,
+} from '../lib/export/gifDecoder';
+import {
   computeFrameSchedule,
+  distributeFrameDelaysMs,
   encodeFramesToGifBytes,
   encodeWithAutoOptimize,
   sampleOriginalFrameIndices,
 } from '../lib/export/gifEncoder';
 import {
   SLACK_EMOJI_MAX_BYTES,
+  SLACK_EMOJI_MAX_FRAMES,
   verifyGifBytes,
 } from '../lib/export/gifVerifier';
 
@@ -193,5 +200,100 @@ describe('GIF89a encoder & Slack 128KB verifier', () => {
     expect(result.frameCount).toBeLessThanOrEqual(5);
     expect(result.bytes.length).toBeLessThanOrEqual(SLACK_EMOJI_MAX_BYTES);
     expect(verifyGifBytes(result.bytes).underSlackLimit).toBe(true);
+  });
+
+  it('enforces Slack 50-frame limit across all auto durations (0.20s..4.00s) and manual mode', () => {
+    for (let cs = 20; cs <= 400; cs += 2) {
+      const dur = cs / 100;
+      const sched = computeFrameSchedule(dur, 'auto', 20);
+      expect(sched.frameCount).toBeLessThanOrEqual(SLACK_EMOJI_MAX_FRAMES);
+      expect(sched.delayMs).toBeGreaterThanOrEqual(20);
+    }
+
+    const sched320 = computeFrameSchedule(3.2, 'auto', 20);
+    expect(sched320.frameCount).toBeLessThanOrEqual(SLACK_EMOJI_MAX_FRAMES);
+
+    const manualShort = computeFrameSchedule(0.24, 'manual', 60);
+    expect(manualShort.frameCount).toBe(12);
+    expect(manualShort.actualDurationSec).toBeCloseTo(0.24, 2);
+
+    const manualLong = computeFrameSchedule(3.0, 'manual', 60);
+    expect(manualLong.frameCount).toBe(SLACK_EMOJI_MAX_FRAMES);
+  });
+
+  it('distributes centisecond delays to preserve exact target loop duration (e.g. 3000ms / 41f)', () => {
+    const delays = distributeFrameDelaysMs(3000, 41);
+    expect(delays.length).toBe(41);
+    expect(delays.every((d) => d >= 20 && d % 10 === 0)).toBe(true);
+    expect(delays.reduce((a, b) => a + b, 0)).toBe(3000);
+  });
+
+  it('caps >50 initial frames and flags all-transparent outputs as empty', () => {
+    const transparentFrames = Array.from({ length: 75 }, () => new Uint8ClampedArray(128 * 128 * 4));
+    const res = encodeWithAutoOptimize({
+      width: 128,
+      height: 128,
+      initialFrameCount: 75,
+      initialMaxColors: 128,
+      perFramePalette: false,
+      dither: false,
+      autoOptimize128KB: true,
+      renderFramesAtCount: (count) => ({
+        framesRgba: transparentFrames.slice(0, count),
+        delaysMs: Array.from({ length: count }, () => 40),
+      }),
+    });
+
+    expect(res.frameCount).toBeLessThanOrEqual(SLACK_EMOJI_MAX_FRAMES);
+    expect(res.hasVisibleContent).toBe(false);
+    expect(res.emptyFrameCount).toBe(res.frameCount);
+
+    // 53-frame raw GIF fails verifier frame limit check
+    const frames53 = Array.from({ length: 53 }, () =>
+      makeSyntheticCircleFrame(128, 64, 64, 16, [10, 100, 200]),
+    );
+    const bytes53 = encodeFramesToGifBytes({
+      width: 128,
+      height: 128,
+      framesRgba: frames53,
+      delaysMs: frames53.map(() => 60),
+      maxColors: 32,
+      perFramePalette: false,
+      dither: false,
+    });
+    const report53 = verifyGifBytes(bytes53);
+    expect(report53.frameCount).toBe(53);
+    expect(report53.underFrameLimit).toBe(false);
+    expect(report53.underSlackLimit).toBe(false);
+  });
+
+  it('decodes variable-delay GIF playback accurately for canvas pause and frame-stepping', () => {
+    const f0 = makeSyntheticCircleFrame(128, 24, 64, 12, [255, 0, 0]);
+    const f1 = makeSyntheticCircleFrame(128, 64, 64, 12, [0, 255, 0]);
+    const f2 = makeSyntheticCircleFrame(128, 104, 64, 12, [0, 0, 255]);
+    const bytes = encodeFramesToGifBytes({
+      width: 128,
+      height: 128,
+      framesRgba: [f0, f1, f2],
+      delaysMs: [100, 200, 700],
+      maxColors: 16,
+      perFramePalette: true,
+      dither: false,
+    });
+
+    const playback = decodeGifForPlayback(bytes);
+    expect(playback.frames.length).toBe(3);
+    expect(playback.totalDurationMs).toBe(1000);
+    expect(playback.frames.map((f) => f.delayMs)).toEqual([100, 200, 700]);
+
+    const delays = playback.frames.map((f) => f.delayMs);
+    expect(findFrameIndexAtTimeMs(delays, 50)).toBe(0);
+    expect(findFrameIndexAtTimeMs(delays, 150)).toBe(1);
+    expect(findFrameIndexAtTimeMs(delays, 500)).toBe(2);
+
+    const p1 = getFrameStartProgress(delays, 1);
+    const p2 = getFrameStartProgress(delays, 2);
+    expect(findFrameIndexAtTimeMs(delays, p1 * 1000)).toBe(1);
+    expect(findFrameIndexAtTimeMs(delays, p2 * 1000)).toBe(2);
   });
 });

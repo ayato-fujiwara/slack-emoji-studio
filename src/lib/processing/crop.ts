@@ -11,6 +11,48 @@ export type ResizeHandle =
   | 'se';
 
 const MIN_CROP_SIZE = 16;
+export const AUTO_CROP_ASPECT_THRESHOLD = 1.25;
+
+export function shouldAutoOpenInitialCrop(
+  imgWidth: number,
+  imgHeight: number,
+  hasOpaqueBg: boolean,
+  isAnimatedMultiFrame = false,
+): boolean {
+  if (!hasOpaqueBg || isAnimatedMultiFrame) return false;
+  if (imgWidth < 32 || imgHeight < 32) return false;
+  const aspect = Math.max(imgWidth / imgHeight, imgHeight / imgWidth);
+  return aspect >= AUTO_CROP_ASPECT_THRESHOLD;
+}
+
+/**
+ * Creates a centered 1:1 inset square crop suggestion (~88% of the shorter edge)
+ * so all 4 dark outside matte regions and all 8 handles are immediately visible.
+ */
+export function createSuggestedInitialCropRect(
+  imgWidth: number,
+  imgHeight: number,
+  insetScale = 0.88,
+): CropRect {
+  const maxW = Math.max(1, Math.round(imgWidth));
+  const maxH = Math.max(1, Math.round(imgHeight));
+  const minDim = Math.min(maxW, maxH);
+  const effMin = Math.min(MIN_CROP_SIZE, minDim);
+  const clampedScale = Math.max(0.2, Math.min(1, insetScale));
+  const side = Math.max(effMin, Math.min(minDim, Math.round(minDim * clampedScale)));
+
+  return clampCropRect(
+    {
+      x: Math.round((maxW - side) * 0.5),
+      y: Math.round((maxH - side) * 0.5),
+      width: side,
+      height: side,
+    },
+    maxW,
+    maxH,
+    effMin,
+  );
+}
 
 export function createFullCropRect(imgWidth: number, imgHeight: number): CropRect {
   return {

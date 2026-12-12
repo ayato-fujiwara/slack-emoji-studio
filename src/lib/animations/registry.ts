@@ -116,7 +116,7 @@ export const ANIMATION_PRESETS: AnimationPresetMeta[] = [
     supportsIntensity: true,
     needsPerFramePalette: false,
     usesEnclosingCircle: false,
-    headroomScale: 0.82,
+    headroomScale: 0.74,
     isAnimated: true,
   },
   {
@@ -155,7 +155,7 @@ export const ANIMATION_PRESETS: AnimationPresetMeta[] = [
     supportsIntensity: true,
     needsPerFramePalette: false,
     usesEnclosingCircle: false,
-    headroomScale: 0.88,
+    headroomScale: 0.84,
     isAnimated: true,
   },
   {
@@ -181,7 +181,7 @@ export const ANIMATION_PRESETS: AnimationPresetMeta[] = [
     supportsIntensity: true,
     needsPerFramePalette: true,
     usesEnclosingCircle: false,
-    headroomScale: 0.9,
+    headroomScale: 0.84,
     isAnimated: true,
   },
   {

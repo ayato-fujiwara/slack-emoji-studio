@@ -9,6 +9,7 @@ import {
 import {
   clampCropRect,
   createFullCropRect,
+  createSuggestedInitialCropRect,
   fitSquareCropRect,
   isFullImageCrop,
   marqueeCropRect,
@@ -83,7 +84,7 @@ export function CropEditorCanvas({
   const [draftRect, setDraftRect] = useState<CropRect>(() =>
     initialCropRect
       ? clampCropRect(initialCropRect, imgW, imgH)
-      : createFullCropRect(imgW, imgH),
+      : createSuggestedInitialCropRect(imgW, imgH),
   );
   const [containerSize, setContainerSize] = useState({ width: 760, height: 500 });
   const [isDragging, setIsDragging] = useState(false);
@@ -92,13 +93,25 @@ export function CropEditorCanvas({
   const imageBoxRef = useRef<HTMLDivElement | null>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const dragRef = useRef<DragState | null>(null);
+  const prevFocusRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    prevFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    return () => {
+      const el = prevFocusRef.current;
+      if (el && el.isConnected) {
+        el.focus();
+      }
+    };
+  }, []);
 
   // Sync draftRect whenever underlying uncroppedCanvas or initialCropRect resets
   useEffect(() => {
     setDraftRect(
       initialCropRect
         ? clampCropRect(initialCropRect, imgW, imgH)
-        : createFullCropRect(imgW, imgH),
+        : createSuggestedInitialCropRect(imgW, imgH),
     );
   }, [uncroppedCanvas, initialCropRect, imgW, imgH]);
 
@@ -133,17 +146,23 @@ export function CropEditorCanvas({
     return () => observer.disconnect();
   }, []);
 
-  // Keyboard shortcuts: Enter = Apply, Escape = Skip/Cancel
+  // Keyboard shortcuts: Enter = Apply (only when focus is not on another button/input), Escape = Skip/Cancel
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        onApplyCrop(draftRect);
-      } else if (e.key === 'Escape') {
+      if (e.defaultPrevented || e.isComposing) return;
+      const target = e.target as HTMLElement | null;
+      const interactive = target?.closest(
+        'button, input, textarea, select, a, [role="button"]',
+      );
+      if (e.key === 'Escape') {
         e.preventDefault();
         onSkipOrCancel();
+        return;
+      }
+      if (e.key === 'Enter') {
+        if (interactive) return;
+        e.preventDefault();
+        onApplyCrop(draftRect);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -463,13 +482,42 @@ export function CropEditorCanvas({
 
           {/* Active Crop Frame + Rule-of-Thirds Grid + 8 Precision Handles */}
           <div
+            tabIndex={0}
+            data-crop-stage-box="true"
+            role="group"
+            aria-label="トリミング範囲（矢印キーで移動、Alt+矢印キーでサイズ調整）"
+            onKeyDown={(e) => {
+              const step = e.shiftKey ? 10 : 1;
+              const effAspect: CropAspectMode = e.shiftKey ? '1:1' : aspectMode;
+              if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+                e.preventDefault();
+                const dx = e.key === 'ArrowLeft' ? -step : step;
+                if (e.altKey) {
+                  setDraftRect((prev) =>
+                    resizeCropRect(prev, 'e', dx, 0, imgW, imgH, effAspect),
+                  );
+                } else {
+                  setDraftRect((prev) => moveCropRect(prev, dx, 0, imgW, imgH));
+                }
+              } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+                e.preventDefault();
+                const dy = e.key === 'ArrowUp' ? -step : step;
+                if (e.altKey) {
+                  setDraftRect((prev) =>
+                    resizeCropRect(prev, 's', 0, dy, imgW, imgH, effAspect),
+                  );
+                } else {
+                  setDraftRect((prev) => moveCropRect(prev, 0, dy, imgW, imgH));
+                }
+              }
+            }}
             style={{
               left: `${leftPct}%`,
               top: `${topPct}%`,
               width: `${widthPct}%`,
               height: `${heightPct}%`,
             }}
-            className={`absolute border border-[#3B82F6] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.45)] ${
+            className={`absolute border border-[#3B82F6] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.45)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#60A5FA] ${
               fullSelected
                 ? 'cursor-crosshair'
                 : isDragging
@@ -488,9 +536,7 @@ export function CropEditorCanvas({
               <div
                 key={h.id}
                 data-crop-handle={h.id}
-                role="slider"
-                aria-label={`トリミングハンドル ${h.id}`}
-                aria-valuenow={draftRect.width}
+                aria-hidden="true"
                 style={{ left: `${h.leftPct}%`, top: `${h.topPct}%` }}
                 className={`absolute flex h-5 w-5 -translate-x-1/2 -translate-y-1/2 items-center justify-center ${h.cursorClass}`}
               >
@@ -507,7 +553,7 @@ export function CropEditorCanvas({
             {aspectMode === '1:1' ? ' · 1:1 LOCKED' : ' · FREE RATIO'}
           </span>
           <span>
-            ドラッグで範囲指定・移動 / Shift押下で1:1固定 / Enter: 決定 / Esc:{' '}
+            ドラッグ / 矢印キーで移動・Alt+矢印で拡縮 / Shift: 1:1 / Enter: 決定 / Esc:{' '}
             {isInitialCrop ? '全体を使う' : 'キャンセル'}
           </span>
         </div>

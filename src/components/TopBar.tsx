@@ -1,5 +1,20 @@
-import { Download, FolderOpen, Package, RotateCcw } from 'lucide-react';
-import { SAMPLE_SHARK_THUMB_URL } from '../lib/loaders/sampleLoader';
+import {
+  Check,
+  ChevronDown,
+  Copy,
+  Download,
+  FolderOpen,
+  HelpCircle,
+  Package,
+  RotateCcw,
+} from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { normalizeSlackShortcode } from '../lib/animations/registry';
+import {
+  SAMPLE_PRESETS,
+  SAMPLE_SHARK_THUMB_URL,
+  type SampleId,
+} from '../lib/loaders/sampleLoader';
 import { SLACK_EMOJI_MAX_BYTES } from '../lib/export/gifVerifier';
 import { APP_RELEASE_URL, APP_VERSION_TAG } from '../lib/version';
 import type {
@@ -17,9 +32,13 @@ interface TopBarProps {
   isCustomEmojiName: boolean;
   activeTab: StudioTab;
   cropEditMode?: boolean;
+  isSourceEmpty?: boolean;
+  encodeError?: string | null;
+  zipProgress?: { current: number; total: number } | null;
   onChangeTab: (tab: StudioTab) => void;
   onPickNewFile: () => void;
-  onLoadSample: () => void;
+  onLoadSample: (id: SampleId) => void;
+  onOpenHelp: () => void;
   onChangeEmojiName: (value: string) => void;
   onResetEmojiName: () => void;
   gifResult: GifExportResult | null;
@@ -38,9 +57,13 @@ export function TopBar({
   isCustomEmojiName,
   activeTab,
   cropEditMode = false,
+  isSourceEmpty = false,
+  encodeError = null,
+  zipProgress = null,
   onChangeTab,
   onPickNewFile,
   onLoadSample,
+  onOpenHelp,
   onChangeEmojiName,
   onResetEmojiName,
   gifResult,
@@ -51,7 +74,46 @@ export function TopBar({
   onDownloadPng,
   onDownloadZipPack,
 }: TopBarProps) {
+  const [copiedName, setCopiedName] = useState(false);
+  const [sampleMenuOpen, setSampleMenuOpen] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+  const sampleMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!sampleMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (
+        sampleMenuRef.current &&
+        !sampleMenuRef.current.contains(e.target as Node)
+      ) {
+        setSampleMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSampleMenuOpen(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [sampleMenuOpen]);
+
   const isStatic = settings.animation === 'static';
+  const hasEmptyOutput =
+    isSourceEmpty ||
+    (isStatic
+      ? pngResult !== null && !pngResult.hasVisibleContent
+      : gifResult !== null && !gifResult.hasVisibleContent);
   const activeBytes = isStatic
     ? (pngResult?.bytes.length ?? 0)
     : (gifResult?.bytes.length ?? 0);
@@ -60,7 +122,55 @@ export function TopBar({
     100,
     Math.round((activeBytes / SLACK_EMOJI_MAX_BYTES) * 100),
   );
-  const underLimit = activeBytes <= SLACK_EMOJI_MAX_BYTES;
+  const underLimit =
+    !hasEmptyOutput &&
+    (isStatic
+      ? activeBytes <= SLACK_EMOJI_MAX_BYTES
+      : Boolean(gifResult?.verification.underSlackLimit));
+  const exportBlocked =
+    cropEditMode || isEncoding || isExportingZip || Boolean(encodeError) || hasEmptyOutput;
+  const blockedTitle = cropEditMode
+    ? 'トリミングを確定またはキャンセルしてから保存してください'
+    : hasEmptyOutput
+      ? '可視ピクセルが空のため保存できません'
+      : encodeError
+        ? 'エンコードエラーを解消してから保存してください'
+        : undefined;
+
+  const handleCopyShortcode = async () => {
+    const code = normalizeSlackShortcode(settings.emojiName || autoEmojiName);
+    let ok = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(code);
+        ok = true;
+      }
+    } catch {
+      /* fallback below */
+    }
+    if (!ok) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = code;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch {
+        ok = false;
+      }
+    }
+    if (ok) {
+      setCopiedName(true);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => setCopiedName(false), 1800);
+    }
+  };
 
   return (
     <header className="flex shrink-0 flex-wrap items-center justify-between gap-x-2.5 gap-y-1.5 border-b border-[#26292E] bg-[#141619] px-3 py-1.5 xl:h-11 xl:flex-nowrap xl:py-0">
@@ -91,13 +201,13 @@ export function TopBar({
             <rect x="6.5" y="6.5" width="3" height="3" fill="currentColor" />
           </svg>
           <span className="hidden whitespace-nowrap text-[11px] font-bold tracking-[0.08em] text-[#F3F4F6] uppercase sm:inline">
-            Slack Emoji Studio
+            Slack Shark
           </span>
           <a
             href={APP_RELEASE_URL}
             target="_blank"
             rel="noopener noreferrer"
-            title={`Slack Emoji Studio ${APP_VERSION_TAG} のリリースノートを開く`}
+            title={`Slack Shark ${APP_VERSION_TAG} のリリースノートを開く`}
             aria-label={`バージョン ${APP_VERSION_TAG}`}
             className={`${
               media ? 'hidden sm:inline-flex' : 'inline-flex'
@@ -118,18 +228,75 @@ export function TopBar({
             <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[#9CA3AF]" />
             開く…
           </button>
+          <div ref={sampleMenuRef} className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => setSampleMenuOpen((v) => !v)}
+              aria-expanded={sampleMenuOpen}
+              aria-haspopup="menu"
+              className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[#2D313A] bg-[#1C1F24] px-2 text-[11px] font-medium text-[#D1D5DB] transition hover:border-[#414754] hover:bg-[#23272E]"
+            >
+              <img
+                src={SAMPLE_SHARK_THUMB_URL}
+                alt=""
+                className="h-4 w-4 shrink-0 object-contain"
+              />
+              <span>サンプル</span>
+              <ChevronDown className="h-3 w-3 shrink-0 text-[#9CA3AF]" />
+            </button>
+
+            {sampleMenuOpen && (
+              <div
+                role="menu"
+                className="absolute top-full left-0 z-40 mt-1 w-48 rounded-[2px] border border-[#2D313A] bg-[#171A1F] p-1 shadow-xl"
+              >
+                {SAMPLE_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setSampleMenuOpen(false);
+                      onLoadSample(preset.id);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-[2px] px-2 py-1.5 text-left transition hover:bg-[#23272E]"
+                  >
+                    <div
+                      className={`h-7 w-7 shrink-0 border border-[#26292E] ${
+                        preset.isTransparent
+                          ? 'checker-dark flex items-center justify-center p-0.5'
+                          : 'overflow-hidden bg-[#0D0E10]'
+                      }`}
+                    >
+                      <img
+                        src={preset.thumbUrl}
+                        alt=""
+                        className={`h-full w-full ${
+                          preset.isTransparent ? 'object-contain' : 'object-cover'
+                        }`}
+                      />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-[11px] font-semibold text-[#F3F4F6]">
+                        {preset.title}
+                      </div>
+                      <div className="truncate font-mono text-[9.5px] text-[#9CA3AF]">
+                        {preset.subtitle}
+                      </div>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
           <button
             type="button"
-            onClick={onLoadSample}
-            className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[2px] border border-[#2D313A] bg-[#1C1F24] px-2 text-[11px] font-medium text-[#D1D5DB] transition hover:border-[#414754] hover:bg-[#23272E]"
+            onClick={onOpenHelp}
+            title="チュートリアルを表示"
+            aria-label="チュートリアルを表示"
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[2px] border border-[#2D313A] bg-[#1C1F24] text-[#9CA3AF] transition hover:border-[#414754] hover:bg-[#23272E] hover:text-white"
           >
-            <img
-              src={SAMPLE_SHARK_THUMB_URL}
-              alt=""
-              className="h-4 w-4 shrink-0 object-contain"
-            />
-            <span className="sm:hidden">サンプル</span>
-            <span className="hidden sm:inline">サンプル .ai</span>
+            <HelpCircle className="h-3.5 w-3.5" />
           </button>
         </div>
 
@@ -152,13 +319,16 @@ export function TopBar({
       {media ? (
         <>
           {/* Group 2 (Row 1 right on <xl, far right on xl+): Primary Export Actions */}
-          <div className="order-2 flex shrink-0 items-center gap-1 xl:order-4">
+          <div
+            data-tour="export-actions"
+            className="order-2 flex shrink-0 items-center gap-1 xl:order-4"
+          >
             {!isStatic && (
               <button
                 type="button"
                 onClick={onDownloadPng}
-                disabled={!pngResult}
-                title="静止画PNGとして保存"
+                disabled={exportBlocked || !pngResult}
+                title={blockedTitle ?? '静止画PNGとして保存'}
                 className="inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-[2px] border border-[#2D313A] bg-[#1C1F24] px-2 text-[11px] font-medium text-[#D1D5DB] transition hover:border-[#414754] hover:bg-[#23272E] disabled:opacity-40"
               >
                 PNG
@@ -167,17 +337,22 @@ export function TopBar({
             <button
               type="button"
               onClick={onDownloadZipPack}
-              disabled={isExportingZip || cropEditMode || !pngResult}
-              title="静止画＋定番6種のGIFをZIPで一括保存"
+              disabled={exportBlocked || !pngResult}
+              title={blockedTitle ?? '静止画＋定番6種のGIFをZIPで一括保存'}
               className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[#2D313A] bg-[#1C1F24] px-2 text-[11px] font-medium text-[#D1D5DB] transition hover:border-[#414754] hover:bg-[#23272E] disabled:opacity-40"
             >
               <Package className="h-3 w-3 shrink-0 text-[#9CA3AF]" />
-              {isExportingZip ? 'ZIP…' : 'ZIP'}
+              {zipProgress
+                ? `ZIP ${zipProgress.current}/${zipProgress.total}…`
+                : isExportingZip
+                  ? 'ZIP…'
+                  : 'ZIP'}
             </button>
             <button
               type="button"
               onClick={onDownloadPrimary}
-              disabled={isEncoding || (isStatic ? !pngResult : !gifResult)}
+              disabled={exportBlocked || (isStatic ? !pngResult : !gifResult)}
+              title={blockedTitle}
               className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] bg-[#2563EB] px-2.5 text-[11px] font-semibold text-white transition hover:bg-[#3B82F6] disabled:opacity-40"
             >
               <Download className="h-3.5 w-3.5 shrink-0" />
@@ -233,7 +408,7 @@ export function TopBar({
                     onResetEmojiName();
                   }
                 }}
-                className="w-44 bg-transparent px-1 font-mono text-[11px] font-medium text-[#F3F4F6] placeholder-[#4B5563] focus:outline-none md:w-52 xl:w-48 2xl:w-56"
+                className="w-40 bg-transparent px-1 font-mono text-[11px] font-medium text-[#F3F4F6] placeholder-[#4B5563] focus:outline-none md:w-48 xl:w-44 2xl:w-56"
               />
               <span className="text-[#6B7280]">:</span>
               {isCustomEmojiName && (
@@ -247,12 +422,29 @@ export function TopBar({
                   <RotateCcw className="h-3 w-3" />
                 </button>
               )}
+              <button
+                type="button"
+                onClick={handleCopyShortcode}
+                title="Slack登録用の絵文字名をコピー（:なし）"
+                aria-label="絵文字名をコピー"
+                className={`ml-1 inline-flex h-4 w-4 items-center justify-center rounded-[2px] transition ${
+                  copiedName
+                    ? 'text-[#10B981]'
+                    : 'text-[#9CA3AF] hover:bg-[#1E2532] hover:text-white'
+                }`}
+              >
+                {copiedName ? (
+                  <Check className="h-3 w-3" />
+                ) : (
+                  <Copy className="h-3 w-3" />
+                )}
+              </button>
             </div>
 
             <div className="flex shrink-0 items-center gap-1.5 sm:border-l sm:border-[#26292E] sm:pl-2">
               <span
                 className={`h-1.5 w-1.5 shrink-0 rounded-[1px] ${
-                  isEncoding
+                  cropEditMode || isEncoding
                     ? 'bg-[#3B82F6]'
                     : underLimit
                       ? 'bg-[#10B981]'
@@ -261,11 +453,17 @@ export function TopBar({
               />
               <div className="flex flex-col gap-0.5">
                 <div className="whitespace-nowrap font-mono text-[10px] leading-none tabular-nums text-[#D1D5DB]">
-                  {cropEditMode && !pngResult && !gifResult
+                  {cropEditMode
                     ? 'トリミング中…'
                     : isEncoding
                       ? '計算中…'
-                      : `${activeKB} / 128 KB`}
+                      : encodeError
+                        ? '生成エラー'
+                        : hasEmptyOutput
+                          ? '出力が空'
+                          : isStatic || !gifResult
+                            ? `${activeKB} / 128 KB`
+                            : `${activeKB} / 128 KB · ${gifResult.frameCount}f`}
                 </div>
                 <div className="h-[3px] w-16 bg-[#26292E]">
                   <div

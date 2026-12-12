@@ -1,8 +1,10 @@
-import type { CutoutMaskData } from '../../types/emoji';
+import type { CropRect, CutoutMaskData } from '../../types/emoji';
+import { clampCropRect } from './crop';
 
 export type MaskActionMode = 'erase' | 'keep' | 'isolate';
 
 export type CutoutToolId =
+  | 'magnetic'
   | 'brush'
   | 'wand'
   | 'lasso'
@@ -74,6 +76,111 @@ export function restoreMaskSnapshot(
   }
   mask.manualKeep.set(snapshot.manualKeep);
   mask.manualErase.set(snapshot.manualErase);
+}
+
+/**
+ * Resolves `cropRect` (or full image dimensions when null) into clamped integer bounds.
+ */
+export function resolveEffectiveCropRect(
+  cropRect: CropRect | null,
+  fullWidth: number,
+  fullHeight: number,
+): CropRect {
+  const safeW = Math.max(1, Math.round(fullWidth));
+  const safeH = Math.max(1, Math.round(fullHeight));
+  if (!cropRect) {
+    return { x: 0, y: 0, width: safeW, height: safeH };
+  }
+  return clampCropRect(cropRect, safeW, safeH);
+}
+
+/**
+ * Writes a cropped sub-mask back into the full-image master mask at `rect`
+ * so manual strokes and AI alpha survive non-destructive crop changes.
+ */
+export function writeSubMaskToMaster(
+  master: CutoutMaskData,
+  sub: CutoutMaskData,
+  rect: CropRect,
+): void {
+  const copyW = Math.min(sub.width, rect.width, master.width - rect.x);
+  const copyH = Math.min(sub.height, rect.height, master.height - rect.y);
+  if (copyW <= 0 || copyH <= 0) return;
+
+  if (sub.aiAlpha) {
+    if (!master.aiAlpha) {
+      master.aiAlpha = new Uint8Array(master.width * master.height).fill(255);
+    }
+    for (let y = 0; y < copyH; y++) {
+      const mRow = (rect.y + y) * master.width + rect.x;
+      const sRow = y * sub.width;
+      for (let x = 0; x < copyW; x++) {
+        master.aiAlpha[mRow + x] = sub.aiAlpha[sRow + x];
+      }
+    }
+  } else {
+    master.aiAlpha = null;
+  }
+
+  for (let y = 0; y < copyH; y++) {
+    const mRow = (rect.y + y) * master.width + rect.x;
+    const sRow = y * sub.width;
+    for (let x = 0; x < copyW; x++) {
+      master.manualKeep[mRow + x] = sub.manualKeep[sRow + x];
+      master.manualErase[mRow + x] = sub.manualErase[sRow + x];
+    }
+  }
+}
+
+/**
+ * Extracts a cropped sub-mask from the full-image master mask at `rect`.
+ */
+export function extractSubMaskFromMaster(
+  master: CutoutMaskData,
+  rect: CropRect,
+): CutoutMaskData {
+  const sub = createCutoutMask(
+    rect.width,
+    rect.height,
+    master.aiAlpha ? new Uint8Array(rect.width * rect.height).fill(255) : null,
+  );
+  const copyW = Math.min(rect.width, master.width - rect.x);
+  const copyH = Math.min(rect.height, master.height - rect.y);
+  if (copyW <= 0 || copyH <= 0) return sub;
+
+  for (let y = 0; y < copyH; y++) {
+    const mRow = (rect.y + y) * master.width + rect.x;
+    const sRow = y * rect.width;
+    for (let x = 0; x < copyW; x++) {
+      if (sub.aiAlpha && master.aiAlpha) {
+        sub.aiAlpha[sRow + x] = master.aiAlpha[mRow + x];
+      }
+      sub.manualKeep[sRow + x] = master.manualKeep[mRow + x];
+      sub.manualErase[sRow + x] = master.manualErase[mRow + x];
+    }
+  }
+  return sub;
+}
+
+/**
+ * Copies mask buffers in-place when dimensions match, keeping object identity stable for canvas editors.
+ */
+export function copyMaskInPlace(
+  target: CutoutMaskData,
+  source: CutoutMaskData,
+): void {
+  if (target.width !== source.width || target.height !== source.height) return;
+  if (source.aiAlpha) {
+    if (!target.aiAlpha) {
+      target.aiAlpha = new Uint8Array(source.aiAlpha);
+    } else {
+      target.aiAlpha.set(source.aiAlpha);
+    }
+  } else {
+    target.aiAlpha = null;
+  }
+  target.manualKeep.set(source.manualKeep);
+  target.manualErase.set(source.manualErase);
 }
 
 /**
@@ -1049,4 +1156,589 @@ export function applyCutoutMaskCanvas(
 
   ctx.putImageData(imgData, 0, 0);
   return out;
+}
+
+export interface MagneticEdgeMap {
+  width: number;
+  height: number;
+  edgeStrength: Uint8Array;
+  ridge: Uint8Array;
+  nx: Int8Array;
+  ny: Int8Array;
+  distBuf: Float32Array;
+  prevBuf: Int32Array;
+  stampBuf: Uint32Array;
+  currentStamp: number;
+  heapNodes: Int32Array;
+  heapCosts: Float32Array;
+}
+
+/**
+ * Precomputes multi-channel color+alpha gradient edges, non-maximum ridges,
+ * and reusable O(1)-reset Dijkstra buffers for the Magnetic (Live-Wire) tool.
+ */
+export function buildMagneticEdgeMap(
+  rgba: Uint8ClampedArray | Uint8Array,
+  width: number,
+  height: number,
+): MagneticEdgeMap {
+  const w = Math.max(1, Math.round(width));
+  const h = Math.max(1, Math.round(height));
+  const total = w * h;
+
+  const edgeStrength = new Uint8Array(total);
+  const ridge = new Uint8Array(total);
+  const nx = new Int8Array(total);
+  const ny = new Int8Array(total);
+
+  if (w >= 2 && h >= 2) {
+    // 1) 3x3 separable [1, 2, 1]/4 Gaussian smoothing over R, G, B, A
+    const tmp = new Float32Array(total * 4);
+    const smooth = new Float32Array(total * 4);
+
+    for (let y = 0; y < h; y++) {
+      const row = y * w;
+      for (let x = 0; x < w; x++) {
+        const xm1 = x > 0 ? x - 1 : 0;
+        const xp1 = x + 1 < w ? x + 1 : w - 1;
+        const i0 = (row + xm1) * 4;
+        const i1 = (row + x) * 4;
+        const i2 = (row + xp1) * 4;
+        const dst = (row + x) * 4;
+        tmp[dst] = (rgba[i0] + 2 * rgba[i1] + rgba[i2]) * 0.25;
+        tmp[dst + 1] = (rgba[i0 + 1] + 2 * rgba[i1 + 1] + rgba[i2 + 1]) * 0.25;
+        tmp[dst + 2] = (rgba[i0 + 2] + 2 * rgba[i1 + 2] + rgba[i2 + 2]) * 0.25;
+        tmp[dst + 3] = (rgba[i0 + 3] + 2 * rgba[i1 + 3] + rgba[i2 + 3]) * 0.25;
+      }
+    }
+
+    for (let y = 0; y < h; y++) {
+      const ym1 = y > 0 ? y - 1 : 0;
+      const yp1 = y + 1 < h ? y + 1 : h - 1;
+      for (let x = 0; x < w; x++) {
+        const i0 = (ym1 * w + x) * 4;
+        const i1 = (y * w + x) * 4;
+        const i2 = (yp1 * w + x) * 4;
+        const dst = i1;
+        smooth[dst] = (tmp[i0] + 2 * tmp[i1] + tmp[i2]) * 0.25;
+        smooth[dst + 1] = (tmp[i0 + 1] + 2 * tmp[i1 + 1] + tmp[i2 + 1]) * 0.25;
+        smooth[dst + 2] = (tmp[i0 + 2] + 2 * tmp[i1 + 2] + tmp[i2 + 2]) * 0.25;
+        smooth[dst + 3] = (tmp[i0 + 3] + 2 * tmp[i1 + 3] + tmp[i2 + 3]) * 0.25;
+      }
+    }
+
+    // 2) Multi-channel structure-tensor Sobel gradients (normalized by 1/4)
+    const rawMag = new Float32Array(total);
+    const chWeights = [0.3, 0.59, 0.11, 1.0] as const;
+
+    for (let y = 0; y < h; y++) {
+      const ym1 = y > 0 ? y - 1 : 0;
+      const yp1 = y + 1 < h ? y + 1 : h - 1;
+      for (let x = 0; x < w; x++) {
+        const xm1 = x > 0 ? x - 1 : 0;
+        const xp1 = x + 1 < w ? x + 1 : w - 1;
+
+        const pTL = (ym1 * w + xm1) * 4;
+        const pTC = (ym1 * w + x) * 4;
+        const pTR = (ym1 * w + xp1) * 4;
+        const pML = (y * w + xm1) * 4;
+        const pMR = (y * w + xp1) * 4;
+        const pBL = (yp1 * w + xm1) * 4;
+        const pBC = (yp1 * w + x) * 4;
+        const pBR = (yp1 * w + xp1) * 4;
+
+        let sxx = 0;
+        let syy = 0;
+        let sxy = 0;
+        for (let c = 0; c < 4; c++) {
+          const gx =
+            (smooth[pTR + c] +
+              2 * smooth[pMR + c] +
+              smooth[pBR + c] -
+              (smooth[pTL + c] + 2 * smooth[pML + c] + smooth[pBL + c])) *
+            0.25;
+          const gy =
+            (smooth[pBL + c] +
+              2 * smooth[pBC + c] +
+              smooth[pBR + c] -
+              (smooth[pTL + c] + 2 * smooth[pTC + c] + smooth[pTR + c])) *
+            0.25;
+          const wc = chWeights[c];
+          sxx += wc * gx * gx;
+          syy += wc * gy * gy;
+          sxy += wc * gx * gy;
+        }
+
+        const trace = sxx + syy;
+        const diff = sxx - syy;
+        const disc = Math.sqrt(diff * diff + 4 * sxy * sxy);
+        const lambda = 0.5 * (trace + disc);
+        const mag = Math.sqrt(Math.max(0, lambda));
+        const pos = y * w + x;
+        rawMag[pos] = mag;
+
+        if (mag > 1e-4) {
+          let vx: number;
+          let vy: number;
+          if (Math.abs(sxy) > 1e-6) {
+            if (sxx >= syy) {
+              vx = lambda - syy;
+              vy = sxy;
+            } else {
+              vx = sxy;
+              vy = lambda - sxx;
+            }
+          } else if (sxx >= syy) {
+            vx = 1;
+            vy = 0;
+          } else {
+            vx = 0;
+            vy = 1;
+          }
+          const vLen = Math.hypot(vx, vy);
+          if (vLen > 1e-6) {
+            nx[pos] = Math.max(-127, Math.min(127, Math.round((vx / vLen) * 127)));
+            ny[pos] = Math.max(-127, Math.min(127, Math.round((vy / vLen) * 127)));
+          }
+        }
+      }
+    }
+
+    // 3) 16x16 block local contrast + global scale adaptive normalization
+    const blockSize = 16;
+    const gridW = Math.max(1, Math.ceil(w / blockSize));
+    const gridH = Math.max(1, Math.ceil(h / blockSize));
+    const blockMax = new Float32Array(gridW * gridH);
+
+    for (let y = 0; y < h; y++) {
+      const by = Math.min(gridH - 1, Math.floor(y / blockSize));
+      const row = y * w;
+      const bRow = by * gridW;
+      for (let x = 0; x < w; x++) {
+        const bx = Math.min(gridW - 1, Math.floor(x / blockSize));
+        const m = rawMag[row + x];
+        if (m > blockMax[bRow + bx]) blockMax[bRow + bx] = m;
+      }
+    }
+
+    const sortedBlocks = Array.from(blockMax).sort((a, b) => a - b);
+    const p90Idx = Math.min(
+      sortedBlocks.length - 1,
+      Math.floor(sortedBlocks.length * 0.9),
+    );
+    const gGlobal = sortedBlocks[p90Idx] ?? 0;
+
+    for (let y = 0; y < h; y++) {
+      const fy = (y + 0.5) / blockSize - 0.5;
+      const by0 = Math.max(0, Math.min(gridH - 1, Math.floor(fy)));
+      const by1 = Math.max(0, Math.min(gridH - 1, by0 + 1));
+      const ty = Math.max(0, Math.min(1, fy - by0));
+      const row = y * w;
+
+      for (let x = 0; x < w; x++) {
+        const fx = (x + 0.5) / blockSize - 0.5;
+        const bx0 = Math.max(0, Math.min(gridW - 1, Math.floor(fx)));
+        const bx1 = Math.max(0, Math.min(gridW - 1, bx0 + 1));
+        const tx = Math.max(0, Math.min(1, fx - bx0));
+
+        const v00 = blockMax[by0 * gridW + bx0];
+        const v10 = blockMax[by0 * gridW + bx1];
+        const v01 = blockMax[by1 * gridW + bx0];
+        const v11 = blockMax[by1 * gridW + bx1];
+        const gLocal =
+          (v00 * (1 - tx) + v10 * tx) * (1 - ty) +
+          (v01 * (1 - tx) + v11 * tx) * ty;
+
+        const pos = row + x;
+        const g = rawMag[pos];
+        const gEff = Math.max(0, g - 2.5);
+        const denom = gEff + 0.35 * gLocal + 0.15 * gGlobal + 4.0;
+        const s = denom > 0 ? gEff / denom : 0;
+        edgeStrength[pos] = Math.max(0, Math.min(255, Math.round(255 * s)));
+
+        // 4) 1px Non-Maximum Ridge detection along gradient normal
+        if (g > 2.5) {
+          const ox = Math.round(nx[pos] / 127);
+          const oy = Math.round(ny[pos] / 127);
+          if (ox !== 0 || oy !== 0) {
+            const px1 = x + ox;
+            const py1 = y + oy;
+            const px2 = x - ox;
+            const py2 = y - oy;
+            const g1 =
+              px1 >= 0 && px1 < w && py1 >= 0 && py1 < h
+                ? rawMag[py1 * w + px1]
+                : 0;
+            const g2 =
+              px2 >= 0 && px2 < w && py2 >= 0 && py2 < h
+                ? rawMag[py2 * w + px2]
+                : 0;
+            if (g >= g1 && g >= g2) ridge[pos] = 255;
+            else if (g >= g1 || g >= g2) ridge[pos] = 128;
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    width: w,
+    height: h,
+    edgeStrength,
+    ridge,
+    nx,
+    ny,
+    distBuf: new Float32Array(total),
+    prevBuf: new Int32Array(total),
+    stampBuf: new Uint32Array(total),
+    currentStamp: 1,
+    heapNodes: new Int32Array(4096),
+    heapCosts: new Float32Array(4096),
+  };
+}
+
+/**
+ * Snaps a cursor coordinate onto the strongest nearby edge ridge within `searchRadiusPx`.
+ */
+export function snapPointToMagneticEdge(
+  edgeMap: MagneticEdgeMap,
+  x: number,
+  y: number,
+  searchRadiusPx: number,
+  edgeSensitivity: number,
+): { x: number; y: number; snapped: boolean } {
+  const { width, height, edgeStrength, ridge } = edgeMap;
+  const clampedX = Math.max(0, Math.min(width, x));
+  const clampedY = Math.max(0, Math.min(height, y));
+  if (width <= 1 || height <= 1) {
+    return { x: clampedX, y: clampedY, snapped: false };
+  }
+
+  const r = Math.max(2, Math.min(48, Math.round(searchRadiusPx)));
+  const sens = Math.max(10, Math.min(100, edgeSensitivity)) / 100;
+  const gamma = 1.65 - 1.15 * sens;
+
+  const cx = Math.max(0, Math.min(width - 1, Math.floor(clampedX)));
+  const cy = Math.max(0, Math.min(height - 1, Math.floor(clampedY)));
+  const minX = Math.max(0, cx - r);
+  const maxX = Math.min(width - 1, cx + r);
+  const minY = Math.max(0, cy - r);
+  const maxY = Math.min(height - 1, cy + r);
+
+  let bestScore = -1;
+  let bestX = cx;
+  let bestY = cy;
+  let bestStrength = 0;
+
+  for (let py = minY; py <= maxY; py++) {
+    const dy = py - cy;
+    const row = py * width;
+    for (let px = minX; px <= maxX; px++) {
+      const dx = px - cx;
+      const d = Math.hypot(dx, dy);
+      if (d > r) continue;
+      const pos = row + px;
+      const str = edgeStrength[pos];
+      if (str < 18) continue;
+
+      const sAdj = Math.pow(str / 255, gamma);
+      const ridgeBonus = 1 + 0.25 * (ridge[pos] / 255);
+      const score = sAdj * ridgeBonus * (1 - 0.42 * (d / (r + 1)));
+      if (score > bestScore) {
+        bestScore = score;
+        bestX = px;
+        bestY = py;
+        bestStrength = str;
+      }
+    }
+  }
+
+  if (bestStrength >= 18) {
+    return { x: bestX + 0.5, y: bestY + 0.5, snapped: true };
+  }
+  return { x: clampedX, y: clampedY, snapped: false };
+}
+
+/**
+ * Computes a minimum-cost Live-Wire path along local edges from `startPt` to `endPt`
+ * inside a bounded corridor using reusable O(1)-reset Dijkstra buffers.
+ */
+export function computeMagneticLiveWire(
+  edgeMap: MagneticEdgeMap,
+  startPt: { x: number; y: number },
+  endPt: { x: number; y: number },
+  options: {
+    searchRadiusPx: number;
+    edgeSensitivity: number;
+  },
+): Array<{ x: number; y: number }> {
+  const { width, height, edgeStrength, ridge, nx, ny } = edgeMap;
+  if (width <= 1 || height <= 1) {
+    return [startPt, endPt];
+  }
+
+  const sx = Math.max(0, Math.min(width - 1, Math.floor(startPt.x)));
+  const sy = Math.max(0, Math.min(height - 1, Math.floor(startPt.y)));
+  const ex = Math.max(0, Math.min(width - 1, Math.floor(endPt.x)));
+  const ey = Math.max(0, Math.min(height - 1, Math.floor(endPt.y)));
+
+  if (sx === ex && sy === ey) {
+    return [startPt, endPt];
+  }
+
+  const segDx = ex - sx;
+  const segDy = ey - sy;
+  const span = Math.hypot(segDx, segDy);
+  const corridorHalf = Math.max(20, Math.round(options.searchRadiusPx * 2.0));
+  const stride = span > 320 ? Math.min(4, Math.ceil(span / 240)) : 1;
+
+  const minX = Math.max(0, Math.min(sx, ex) - corridorHalf);
+  const maxX = Math.min(width - 1, Math.max(sx, ex) + corridorHalf);
+  const minY = Math.max(0, Math.min(sy, ey) - corridorHalf);
+  const maxY = Math.min(height - 1, Math.max(sy, ey) + corridorHalf);
+
+  const sens = Math.max(10, Math.min(100, options.edgeSensitivity)) / 100;
+  const gamma = 1.65 - 1.15 * sens;
+  const lut = new Float32Array(256);
+  for (let i = 0; i < 256; i++) {
+    lut[i] = Math.pow(i / 255, gamma);
+  }
+
+  // O(1) stamp reset
+  let stamp = edgeMap.currentStamp + 1;
+  if (stamp >= 0xfffffff0) {
+    edgeMap.stampBuf.fill(0);
+    stamp = 1;
+  }
+  edgeMap.currentStamp = stamp;
+
+  const { distBuf, prevBuf, stampBuf } = edgeMap;
+  const startPos = sy * width + sx;
+  const endPos = ey * width + ex;
+
+  stampBuf[startPos] = stamp;
+  distBuf[startPos] = 0;
+  prevBuf[startPos] = -1;
+
+  let heapNodes = edgeMap.heapNodes;
+  let heapCosts = edgeMap.heapCosts;
+  let heapSize = 0;
+
+  const pushHeap = (node: number, cost: number) => {
+    if (heapSize >= heapNodes.length) {
+      const nextCap = heapNodes.length * 2;
+      const nextNodes = new Int32Array(nextCap);
+      const nextCosts = new Float32Array(nextCap);
+      nextNodes.set(heapNodes);
+      nextCosts.set(heapCosts);
+      heapNodes = nextNodes;
+      heapCosts = nextCosts;
+      edgeMap.heapNodes = nextNodes;
+      edgeMap.heapCosts = nextCosts;
+    }
+    let idx = heapSize++;
+    while (idx > 0) {
+      const parent = (idx - 1) >> 1;
+      if (heapCosts[parent] <= cost) break;
+      heapNodes[idx] = heapNodes[parent];
+      heapCosts[idx] = heapCosts[parent];
+      idx = parent;
+    }
+    heapNodes[idx] = node;
+    heapCosts[idx] = cost;
+  };
+
+  const popHeap = (): { node: number; cost: number } => {
+    const topNode = heapNodes[0];
+    const topCost = heapCosts[0];
+    const lastIdx = --heapSize;
+    if (lastIdx > 0) {
+      const moveNode = heapNodes[lastIdx];
+      const moveCost = heapCosts[lastIdx];
+      let idx = 0;
+      const half = lastIdx >> 1;
+      while (idx < half) {
+        let child = (idx << 1) + 1;
+        const right = child + 1;
+        if (right < lastIdx && heapCosts[right] < heapCosts[child]) {
+          child = right;
+        }
+        if (moveCost <= heapCosts[child]) break;
+        heapNodes[idx] = heapNodes[child];
+        heapCosts[idx] = heapCosts[child];
+        idx = child;
+      }
+      heapNodes[idx] = moveNode;
+      heapCosts[idx] = moveCost;
+    }
+    return { node: topNode, cost: topCost };
+  };
+
+  const segLenSq = segDx * segDx + segDy * segDy;
+  const maxPerpDist = corridorHalf + stride;
+
+  const inCorridor = (px: number, py: number): boolean => {
+    if (px < minX || px > maxX || py < minY || py > maxY) return false;
+    if (segLenSq <= 0) return true;
+    const t = Math.max(
+      0,
+      Math.min(1, ((px - sx) * segDx + (py - sy) * segDy) / segLenSq),
+    );
+    const projX = sx + t * segDx;
+    const projY = sy + t * segDy;
+    return Math.hypot(px - projX, py - projY) <= maxPerpDist;
+  };
+
+  pushHeap(startPos, 0);
+  const dirs: ReadonlyArray<readonly [number, number, number]> = [
+    [1, 0, 1],
+    [-1, 0, 1],
+    [0, 1, 1],
+    [0, -1, 1],
+    [1, 1, Math.SQRT2],
+    [1, -1, Math.SQRT2],
+    [-1, 1, Math.SQRT2],
+    [-1, -1, Math.SQRT2],
+  ];
+
+  let found = false;
+  const maxExpanded = 25000;
+  let expanded = 0;
+
+  while (heapSize > 0 && expanded < maxExpanded) {
+    const { node: curPos, cost: curDist } = popHeap();
+    if (curDist > distBuf[curPos] + 1e-6) continue;
+    if (curPos === endPos) {
+      found = true;
+      break;
+    }
+    expanded++;
+
+    const cx = curPos % width;
+    const cy = (curPos - cx) / width;
+
+    const relaxNeighbor = (qx: number, qy: number, stepLen: number) => {
+      if (qx < 0 || qx >= width || qy < 0 || qy >= height) return;
+      if (!inCorridor(qx, qy)) return;
+
+      const qPos = qy * width + qx;
+      const sAdj = lut[edgeStrength[qPos]];
+      const rNorm = ridge[qPos] / 255;
+
+      const dx = qx - cx;
+      const dy = qy - cy;
+      const dLen = Math.hypot(dx, dy) || 1;
+      const dotNormal = Math.abs(
+        (dx / dLen) * (nx[qPos] / 127) + (dy / dLen) * (ny[qPos] / 127),
+      );
+
+      const linkWeight =
+        0.04 +
+        0.62 * (1 - sAdj) +
+        0.22 * (1 - rNorm * sAdj) +
+        0.16 * sAdj * dotNormal;
+      const nextDist = curDist + stepLen * linkWeight;
+
+      if (stampBuf[qPos] !== stamp || nextDist < distBuf[qPos]) {
+        stampBuf[qPos] = stamp;
+        distBuf[qPos] = nextDist;
+        prevBuf[qPos] = curPos;
+        pushHeap(qPos, nextDist);
+      }
+    };
+
+    for (let i = 0; i < 8; i++) {
+      const [ox, oy, baseLen] = dirs[i];
+      relaxNeighbor(cx + ox * stride, cy + oy * stride, baseLen * stride);
+    }
+
+    // Ensure exact endpoint reachability when stride > 1
+    if (
+      stride > 1 &&
+      Math.abs(ex - cx) <= stride &&
+      Math.abs(ey - cy) <= stride &&
+      curPos !== endPos
+    ) {
+      relaxNeighbor(ex, ey, Math.hypot(ex - cx, ey - cy));
+    }
+  }
+
+  if (!found) {
+    return [startPt, endPt];
+  }
+
+  const rev: Array<{ x: number; y: number }> = [];
+  let trace = endPos;
+  const maxTrace = width * height;
+  let guard = 0;
+  while (trace !== -1 && guard < maxTrace) {
+    const px = trace % width;
+    const py = (trace - px) / width;
+    rev.push({ x: px + 0.5, y: py + 0.5 });
+    if (trace === startPos) break;
+    trace = prevBuf[trace];
+    guard++;
+  }
+
+  if (rev.length < 2) {
+    return [startPt, endPt];
+  }
+
+  rev.reverse();
+  rev[0] = { x: startPt.x, y: startPt.y };
+  rev[rev.length - 1] = { x: endPt.x, y: endPt.y };
+  return rev;
+}
+
+/**
+ * Computes pixel bounds and default radius for the manual cutout brush.
+ */
+export function computeBrushRadiusBounds(
+  imgWidth: number,
+  imgHeight: number,
+): { min: number; max: number; initial: number } {
+  const maxDim = Math.max(imgWidth, imgHeight, 64);
+  const min = 1;
+  const max = Math.max(24, Math.min(200, Math.round(maxDim * 0.2)));
+  const initial = Math.max(2, Math.min(max, Math.round(maxDim * 0.04)));
+  return { min, max, initial };
+}
+
+/**
+ * Steps brush radius in pixels with symmetric adaptive step sizes across bands.
+ */
+export function stepBrushRadiusPx(
+  current: number,
+  direction: -1 | 1,
+  coarse: boolean,
+  min: number,
+  max: number,
+): number {
+  const clamped = Math.max(min, Math.min(max, Math.round(current)));
+  const ref = direction > 0 ? clamped : clamped - 1;
+  const baseStep = ref < 10 ? 1 : ref < 30 ? 2 : ref < 80 ? 5 : 10;
+  const delta = (coarse ? baseStep * 3 : baseStep) * direction;
+  return Math.max(min, Math.min(max, clamped + delta));
+}
+
+/**
+ * Matches US ANSI and Japanese JIS bracket shortcuts for brush / capture radius stepping.
+ */
+export function matchBrushSizeShortcut(
+  key: string,
+  shiftKey: boolean,
+): { direction: -1 | 1; coarse: boolean } | null {
+  if (key === '[' || key === '「' || key === '［') {
+    return { direction: -1, coarse: shiftKey };
+  }
+  if (key === '{' || key === '｛') {
+    return { direction: -1, coarse: true };
+  }
+  if (key === ']' || key === '」' || key === '］') {
+    return { direction: 1, coarse: shiftKey };
+  }
+  if (key === '}' || key === '｝') {
+    return { direction: 1, coarse: true };
+  }
+  return null;
 }

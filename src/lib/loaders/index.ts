@@ -1,6 +1,7 @@
 import type { LoadedMedia, SourceFormat } from '../../types/emoji';
 import { loadAiOrPdf } from './aiPdfLoader';
 import { loadHeicFile } from './heicLoader';
+import { compositePsdLayers, loadPsdBuffer } from './psdLoader';
 import { loadRasterOrSvg } from './rasterLoader';
 
 export function sanitizeEmojiName(fileName: string): string {
@@ -26,7 +27,8 @@ export function detectFormat(file: File): SourceFormat | null {
   if (lower.endsWith('.svg')) return 'svg';
 
   const mime = file.type.toLowerCase();
-  if (mime === 'application/pdf' || mime === 'application/postscript') return 'ai';
+  if (mime === 'application/pdf') return 'pdf';
+  if (mime === 'application/postscript') return 'ai';
   if (mime === 'image/vnd.adobe.photoshop' || mime === 'application/x-photoshop') return 'psd';
   if (mime === 'image/gif') return 'gif';
   if (mime === 'image/png') return 'png';
@@ -62,7 +64,6 @@ export async function loadMediaFile(file: File): Promise<LoadedMedia> {
 
   if (format === 'psd') {
     const buffer = await file.arrayBuffer();
-    const { loadPsdBuffer } = await import('./psdLoader');
     return loadPsdBuffer(buffer, file.name, baseName);
   }
 
@@ -79,7 +80,12 @@ export async function loadMediaFile(file: File): Promise<LoadedMedia> {
   return loadRasterOrSvg(file, file.name, baseName, format);
 }
 
-export { loadSampleSharkAi } from './sampleLoader';
-export { compositePsdLayers } from './psdLoader';
+export {
+  loadSamplePreset,
+  loadSampleSharkAi,
+  SAMPLE_PRESETS,
+  type SampleId,
+} from './sampleLoader';
+export { compositePsdLayers };
 export { hasPdfHeader } from './aiPdfLoader';
 export { hasHeicHeader } from './heicLoader';

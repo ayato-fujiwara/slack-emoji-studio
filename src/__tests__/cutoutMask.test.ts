@@ -4,19 +4,31 @@ import {
   applyMagicWandToMask,
   applyPolygonSelectionToMask,
   applyShapeSelectionToMask,
+  buildMagneticEdgeMap,
   composeFinalAlphaMaskFromBase,
   computeBaseAlphaMask,
+  computeBrushRadiusBounds,
   computeFinalAlphaMask,
   computeFinalAlphaSubRegion,
+  computeMagneticLiveWire,
   createCutoutMask,
+  extractSubMaskFromMaster,
   hasOpaqueBackgroundRgba,
   invertCutoutMask,
+  matchBrushSizeShortcut,
   paintBrushStrokeOnMask,
+  resolveEffectiveCropRect,
   restoreMaskSnapshot,
+  snapPointToMagneticEdge,
   snapshotManualLayers,
+  stepBrushRadiusPx,
+  writeSubMaskToMaster,
 } from '../lib/processing/cutoutMask';
 import { binarizeAlphaForGif } from '../lib/processing/imageEffects';
-import { computeAnchoredCutoutFraming } from '../lib/processing/preprocess';
+import {
+  applyCutoutAndBgRemovalRgba,
+  computeAnchoredCutoutFraming,
+} from '../lib/processing/preprocess';
 
 describe('non-destructive cutout mask & brush fine-tuning', () => {
   it('detects opaque backgrounds vs transparent images', () => {
@@ -450,5 +462,278 @@ describe('non-destructive cutout mask & brush fine-tuning', () => {
     expect(fTight.mec.radius).toBe(fExpanded.mec.radius);
     expect(fTight.bbox.width).toBe(fExpanded.bbox.width);
     expect(fTight.bbox.height).toBe(fExpanded.bbox.height);
+  });
+
+  it('preserves manual brush strokes and undo snapshots across re-cropping via master mask projection', () => {
+    const fullW = 40;
+    const fullH = 40;
+    const master = createCutoutMask(fullW, fullH, null);
+    const cropA = resolveEffectiveCropRect({ x: 10, y: 10, width: 20, height: 20 }, fullW, fullH);
+    const subA = extractSubMaskFromMaster(master, cropA);
+
+    const snapBefore = snapshotManualLayers(master);
+    paintBrushStrokeOnMask(subA, 5, 5, 15, 5, {
+      mode: 'erase',
+      radiusPx: 2,
+      hardness: 0.95,
+    });
+    writeSubMaskToMaster(master, subA, cropA);
+
+    // Reset crop to full image -> erased stroke remains at full coordinates (15..25, 15)
+    const fullRect = resolveEffectiveCropRect(null, fullW, fullH);
+    const subFull = extractSubMaskFromMaster(master, fullRect);
+    const alphaFull = computeFinalAlphaMask(subFull, {
+      threshold: 50,
+      expandPx: 0,
+      featherPx: 0,
+    });
+    expect(alphaFull[15 * fullW + 20]).toBe(0);
+    expect(alphaFull[2 * fullW + 2]).toBe(255);
+
+    // Undo on master restores erased pixel back to opaque
+    restoreMaskSnapshot(master, snapBefore);
+    const afterUndo = extractSubMaskFromMaster(master, cropA);
+    const alphaUndo = computeFinalAlphaMask(afterUndo, {
+      threshold: 50,
+      expandPx: 0,
+      featherPx: 0,
+    });
+    expect(alphaUndo[5 * cropA.width + 10]).toBe(255);
+  });
+
+  it('lets manual keep brush strokes override flat-color background removal cleanly', () => {
+    const w = 10;
+    const h = 10;
+    const rgba = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4;
+        // Yellow background (#FFCC44) everywhere except a blue center (3..6, 3..6)
+        const inBlue = x >= 3 && x <= 6 && y >= 3 && y <= 6;
+        rgba[i] = inBlue ? 30 : 255;
+        rgba[i + 1] = inBlue ? 100 : 204;
+        rgba[i + 2] = inBlue ? 220 : 68;
+        rgba[i + 3] = 255;
+      }
+    }
+
+    const mask = createCutoutMask(w, h, null);
+    // Keep brush restores yellow pixel at (1, 1)
+    mask.manualKeep[1 * w + 1] = 255;
+
+    const out = applyCutoutAndBgRemovalRgba(
+      rgba,
+      w,
+      h,
+      {
+        cutoutEnabled: true,
+        cutoutThreshold: 50,
+        cutoutExpandPx: 0,
+        cutoutFeatherPx: 0,
+        bgRemoveMode: 'flood-corners',
+        bgColorHex: '#FFCC44',
+        bgTolerance: 18,
+        bgEdgeCleanup: false,
+      },
+      mask,
+    );
+
+    expect(out[3]).toBe(0); // corner (0, 0) stays transparent
+    expect(out[(1 * w + 1) * 4 + 3]).toBe(255); // kept pixel restored
+    expect(out[(5 * w + 5) * 4 + 3]).toBe(255); // blue subject kept
+  });
+
+  it('snaps cursor coordinates to nearby edges and stays put in flat regions', () => {
+    const w = 32;
+    const h = 32;
+    const rgba = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4;
+        const rightHalf = x >= 16;
+        rgba[i] = rightHalf ? 40 : 230;
+        rgba[i + 1] = rightHalf ? 50 : 230;
+        rgba[i + 2] = rightHalf ? 60 : 230;
+        rgba[i + 3] = 255;
+      }
+    }
+
+    const edgeMap = buildMagneticEdgeMap(rgba, w, h);
+
+    // Off-edge cursor at x=12.2 (4px away from x=16 boundary) snaps onto boundary (~15..17)
+    const snapped = snapPointToMagneticEdge(edgeMap, 12.2, 16, 10, 70);
+    expect(snapped.snapped).toBe(true);
+    expect(snapped.x).toBeGreaterThanOrEqual(14.5);
+    expect(snapped.x).toBeLessThanOrEqual(17.5);
+
+    // Cursor deep inside flat region (x=4, y=4) with small radius stays un-snapped
+    const flat = snapPointToMagneticEdge(edgeMap, 4, 4, 4, 70);
+    expect(flat.snapped).toBe(false);
+    expect(flat.x).toBe(4);
+    expect(flat.y).toBe(4);
+  });
+
+  it('traces curved contour rim via Live-Wire and isolates subject sharing exact background RGB', () => {
+    const w = 48;
+    const h = 48;
+    const rgba = new Uint8ClampedArray(w * h * 4);
+    const cx = 24;
+    const cy = 24;
+    const radius = 14;
+
+    // Both outer background AND subject interior share identical #DCE0E6 RGB,
+    // separated only by a dark circular rim at |r - 14| <= 1.2.
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4;
+        const d = Math.hypot(x + 0.5 - cx, y + 0.5 - cy);
+        const onRim = Math.abs(d - radius) <= 1.2;
+        rgba[i] = onRim ? 70 : 220;
+        rgba[i + 1] = onRim ? 80 : 224;
+        rgba[i + 2] = onRim ? 95 : 230;
+        rgba[i + 3] = 255;
+      }
+    }
+
+    const edgeMap = buildMagneticEdgeMap(rgba, w, h);
+    // Trace top semicircle from left rim (10, 24) to right rim (38, 24)
+    const topArc = computeMagneticLiveWire(
+      edgeMap,
+      { x: 10.5, y: 24.5 },
+      { x: 38.5, y: 24.5 },
+      { searchRadiusPx: 18, edgeSensitivity: 75 },
+    );
+
+    expect(topArc.length).toBeGreaterThan(12);
+    // Midpoint along top arc should curve near top/bottom rim (|y - 24| >= 8), NOT cut straight through y=24
+    const maxOffsetFromCenterLine = topArc.reduce(
+      (best, pt) => Math.max(best, Math.abs(pt.y - 24.5)),
+      0,
+    );
+    expect(maxOffsetFromCenterLine).toBeGreaterThan(8);
+
+    // Explicitly trace top and bottom halves around the circle and isolate
+    const q1 = computeMagneticLiveWire(
+      edgeMap,
+      { x: 10.5, y: 24.5 },
+      { x: 24.5, y: 10.5 },
+      { searchRadiusPx: 12, edgeSensitivity: 75 },
+    );
+    const q2 = computeMagneticLiveWire(
+      edgeMap,
+      { x: 24.5, y: 10.5 },
+      { x: 38.5, y: 24.5 },
+      { searchRadiusPx: 12, edgeSensitivity: 75 },
+    );
+    const q3 = computeMagneticLiveWire(
+      edgeMap,
+      { x: 38.5, y: 24.5 },
+      { x: 24.5, y: 38.5 },
+      { searchRadiusPx: 12, edgeSensitivity: 75 },
+    );
+    const q4 = computeMagneticLiveWire(
+      edgeMap,
+      { x: 24.5, y: 38.5 },
+      { x: 10.5, y: 24.5 },
+      { searchRadiusPx: 12, edgeSensitivity: 75 },
+    );
+
+    const contour = [...q1, ...q2.slice(1), ...q3.slice(1), ...q4.slice(1)];
+    const mask = createCutoutMask(w, h, null);
+    applyPolygonSelectionToMask(mask, contour, {
+      action: 'isolate',
+      antiAlias: false,
+    });
+    const alpha = computeFinalAlphaMask(mask, {
+      threshold: 50,
+      expandPx: 0,
+      featherPx: 0,
+    });
+
+    // Center interior pixel (same RGB as background!) is preserved, while outer corner is erased
+    expect(alpha[24 * w + 24]).toBe(255);
+    expect(alpha[2 * w + 2]).toBe(0);
+  });
+
+  it('reuses O(1) stamp buffers deterministically and handles long-span stride fallback', () => {
+    const w = 420;
+    const h = 48;
+    const rgba = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4;
+        const darkBottom = y >= 24;
+        rgba[i] = darkBottom ? 35 : 235;
+        rgba[i + 1] = darkBottom ? 45 : 235;
+        rgba[i + 2] = darkBottom ? 55 : 235;
+        rgba[i + 3] = 255;
+      }
+    }
+
+    const edgeMap = buildMagneticEdgeMap(rgba, w, h);
+    const firstRun = computeMagneticLiveWire(
+      edgeMap,
+      { x: 8.5, y: 24.5 },
+      { x: 405.5, y: 24.5 }, // span > 320 triggers stride=2
+      { searchRadiusPx: 16, edgeSensitivity: 70 },
+    );
+    const secondRun = computeMagneticLiveWire(
+      edgeMap,
+      { x: 8.5, y: 24.5 },
+      { x: 405.5, y: 24.5 },
+      { searchRadiusPx: 16, edgeSensitivity: 70 },
+    );
+
+    expect(firstRun.length).toBeGreaterThan(20);
+    expect(firstRun[0]).toEqual({ x: 8.5, y: 24.5 });
+    expect(firstRun[firstRun.length - 1]).toEqual({ x: 405.5, y: 24.5 });
+    expect(secondRun).toEqual(firstRun);
+    for (const pt of firstRun) {
+      expect(Math.abs(pt.y - 24.5)).toBeLessThanOrEqual(2);
+    }
+  });
+
+  it('computes adaptive brush bounds, symmetric pixel stepping, and US/JIS bracket shortcuts', () => {
+    expect(computeBrushRadiusBounds(128, 128)).toEqual({
+      min: 1,
+      max: 26,
+      initial: 5,
+    });
+    expect(computeBrushRadiusBounds(507, 507)).toEqual({
+      min: 1,
+      max: 101,
+      initial: 20,
+    });
+    expect(computeBrushRadiusBounds(1024, 576)).toEqual({
+      min: 1,
+      max: 200,
+      initial: 41,
+    });
+
+    // Symmetric forward & backward steps across all band boundaries (10, 30, 80)
+    for (const start of [1, 5, 9, 10, 12, 28, 30, 35, 75, 80, 90]) {
+      const up = stepBrushRadiusPx(start, 1, false, 1, 200);
+      expect(up).toBeGreaterThan(start);
+      expect(stepBrushRadiusPx(up, -1, false, 1, 200)).toBe(start);
+
+      const coarseUp = stepBrushRadiusPx(start, 1, true, 1, 200);
+      expect(coarseUp).toBeGreaterThan(up);
+      const coarseDown = stepBrushRadiusPx(coarseUp, -1, true, 1, 200);
+      expect(coarseDown).toBeLessThan(coarseUp);
+      expect(coarseDown).toBeGreaterThanOrEqual(1);
+    }
+    expect(stepBrushRadiusPx(1, -1, false, 1, 200)).toBe(1);
+    expect(stepBrushRadiusPx(200, 1, false, 1, 200)).toBe(200);
+
+    // US ANSI & Japanese JIS bracket shortcuts
+    expect(matchBrushSizeShortcut('[', false)).toEqual({ direction: -1, coarse: false });
+    expect(matchBrushSizeShortcut(']', false)).toEqual({ direction: 1, coarse: false });
+    expect(matchBrushSizeShortcut('{', true)).toEqual({ direction: -1, coarse: true });
+    expect(matchBrushSizeShortcut('}', true)).toEqual({ direction: 1, coarse: true });
+    expect(matchBrushSizeShortcut('「', false)).toEqual({ direction: -1, coarse: false });
+    expect(matchBrushSizeShortcut('」', true)).toEqual({ direction: 1, coarse: true });
+    expect(matchBrushSizeShortcut('［', false)).toEqual({ direction: -1, coarse: false });
+    expect(matchBrushSizeShortcut('］', false)).toEqual({ direction: 1, coarse: false });
+    expect(matchBrushSizeShortcut('b', false)).toBeNull();
   });
 });
