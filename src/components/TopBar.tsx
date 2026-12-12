@@ -1,6 +1,7 @@
 import { Download, FolderOpen, Package, RotateCcw } from 'lucide-react';
 import { SAMPLE_SHARK_THUMB_URL } from '../lib/loaders/sampleLoader';
 import { SLACK_EMOJI_MAX_BYTES } from '../lib/export/gifVerifier';
+import { APP_RELEASE_URL, APP_VERSION_TAG } from '../lib/version';
 import type {
   EditorSettings,
   GifExportResult,
@@ -92,6 +93,18 @@ export function TopBar({
           <span className="hidden whitespace-nowrap text-[11px] font-bold tracking-[0.08em] text-[#F3F4F6] uppercase sm:inline">
             Slack Emoji Studio
           </span>
+          <a
+            href={APP_RELEASE_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            title={`Slack Emoji Studio ${APP_VERSION_TAG} のリリースノートを開く`}
+            aria-label={`バージョン ${APP_VERSION_TAG}`}
+            className={`${
+              media ? 'hidden sm:inline-flex' : 'inline-flex'
+            } items-center whitespace-nowrap rounded-[2px] border border-[#2A2E37] bg-[#0D0E10] px-1.5 py-0.5 font-mono text-[10px] leading-none text-[#9CA3AF] transition hover:border-[#414754] hover:text-[#E5E7EB]`}
+          >
+            {APP_VERSION_TAG}
+          </a>
         </div>
 
         <div className="hidden h-4 w-px shrink-0 bg-[#26292E] sm:block" />

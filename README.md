@@ -60,3 +60,30 @@ npm run build
 ## デプロイ（GitHub Pages）
 
 `.github/workflows/deploy.yml` により、`main` ブランチへのプッシュ時に自動でテスト・ビルド・GitHub Pages へのデプロイが実行されます。
+
+---
+
+## バージョン管理・リリース
+
+本プロジェクトはセマンティック・バージョニング（`vMAJOR.MINOR.PATCH`）で管理されており、`package.json` の `version` がビルド時にアプリ画面ヘッダーのバージョンバッジへ自動反映されます。
+
+### 自動管理（Release Please）
+
+`feat:` や `fix:` などの Conventional Commits 形式で `main` ブランチへプッシュすると、`.github/workflows/release.yml` により次の処理が自動実行されます。
+
+1. コミット履歴に応じて次のバージョン番号と `CHANGELOG.md` の更新内容を含むリリース PR が自動作成・更新されます。
+2. そのリリース PR をマージすると、`package.json` / `.release-please-manifest.json` / `CHANGELOG.md` が更新され、Git タグ（例: `v0.2.0`）と GitHub Release の作成、および GitHub Pages へのデプロイが行われます。
+
+### 手動管理（`npm version`）
+
+ローカルから直接バージョンを上げたい場合は、作業をすべてコミットした状態で以下を実行します。
+
+```bash
+npm version patch   # バグ修正 (例: v0.1.0 -> v0.1.1)
+npm version minor   # 機能追加 (例: v0.1.1 -> v0.2.0)
+npm version major   # メジャー更新 (例: v0.2.0 -> v1.0.0)
+
+git push origin main --follow-tags
+```
+
+`npm version` 実行時に `.release-please-manifest.json` も自動で同期され、タグのプッシュ時に GitHub Release ページが自動生成されます。
